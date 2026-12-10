@@ -166,6 +166,16 @@ Dialog {
                                 onMoved: function(v) { root.player.applyGlowStrength(v) }
                             }
 
+                            EffectSlider {
+                                Layout.fillWidth: true
+                                Layout.topMargin: 4
+                                enabled: root.player.glowStrength > 0.001
+                                label: qsTr("Hover glow")
+                                hint: qsTr("How much brighter the glow gets while you hover the cover. Max is really bright.")
+                                value: root.player.glowHoverStrength
+                                onMoved: function(v) { root.player.applyGlowHoverStrength(v) }
+                            }
+
                             Label {
                                 Layout.fillWidth: true
                                 text: qsTr("Turn effects off to save battery.")

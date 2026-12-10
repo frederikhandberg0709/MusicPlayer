@@ -72,7 +72,12 @@ pub struct AppSettings {
     pub blur_strength: f64,
     /// Strength of the colored glow around the Now Playing artwork, 0.0 (off) to 1.0.
     pub glow_strength: f64,
+    /// How much the artwork glow swells while the pointer hovers the cover, 0.0 (off) to 1.0 (very bright).
+    pub glow_hover_strength: f64,
 }
+
+/// Default strength of the hover glow boost.
+pub const DEFAULT_GLOW_HOVER_STRENGTH: f64 = 0.7;
 
 /// Default strength of the UI backdrop blur.
 pub const DEFAULT_BLUR_STRENGTH: f64 = 0.6;
@@ -93,6 +98,7 @@ impl Default for AppSettings {
             theme_mode: ThemeMode::Dark,
             blur_strength: DEFAULT_BLUR_STRENGTH,
             glow_strength: DEFAULT_GLOW_STRENGTH,
+            glow_hover_strength: DEFAULT_GLOW_HOVER_STRENGTH,
         }
     }
 }

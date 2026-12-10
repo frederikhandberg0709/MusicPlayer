@@ -210,6 +210,7 @@ mod ffi {
         #[qproperty(QString, theme_display_name, cxx_name = "themeDisplayName")]
         #[qproperty(f64, blur_strength, cxx_name = "blurStrength")]
         #[qproperty(f64, glow_strength, cxx_name = "glowStrength")]
+        #[qproperty(f64, glow_hover_strength, cxx_name = "glowHoverStrength")]
         #[qproperty(i32, waveform_revision, cxx_name = "waveformRevision")]
         #[qproperty(bool, waveform_loading, cxx_name = "waveformLoading")]
         #[qproperty(QString, media_backend_name, cxx_name = "mediaBackendName")]
@@ -513,6 +514,10 @@ mod ffi {
         fn apply_glow_strength(self: Pin<&mut PlayerController>, strength: f64);
 
         #[qinvokable]
+        #[cxx_name = "applyGlowHoverStrength"]
+        fn apply_glow_hover_strength(self: Pin<&mut PlayerController>, strength: f64);
+
+        #[qinvokable]
         #[cxx_name = "waveformPeaksJson"]
         fn waveform_peaks_json(self: &PlayerController) -> QString;
     }
@@ -566,6 +571,7 @@ pub struct PlayerControllerRust {
     theme_display_name: QString,
     blur_strength: f64,
     glow_strength: f64,
+    glow_hover_strength: f64,
     waveform_revision: i32,
     waveform_loading: bool,
     media_backend_name: QString,
@@ -734,6 +740,11 @@ impl PlayerControllerRust {
             theme_display_name: QString::from(active_theme.display_name()),
             blur_strength: initial_blur,
             glow_strength: initial_glow,
+            glow_hover_strength: if restored.glow_hover_strength.is_finite() {
+                restored.glow_hover_strength.clamp(0.0, 1.0)
+            } else {
+                music_core::library::storage::DEFAULT_GLOW_HOVER_STRENGTH
+            },
             waveform_revision: 1,
             waveform_loading: false,
             media_backend_name: QString::from(media_backend_name),
@@ -2253,6 +2264,18 @@ impl ffi::PlayerController {
         self.persist_current_settings();
     }
 
+    fn apply_glow_hover_strength(mut self: Pin<&mut Self>, strength: f64) {
+        if !strength.is_finite() {
+            return;
+        }
+        let clamped = strength.clamp(0.0, 1.0);
+        if (clamped - *self.glow_hover_strength()).abs() < 1e-6 {
+            return;
+        }
+        self.as_mut().set_glow_hover_strength(clamped);
+        self.persist_current_settings();
+    }
+
     fn waveform_peaks_json(&self) -> QString {
         let json = serde_json::to_string(&self.waveform_peaks).unwrap_or_else(|_| "[]".to_string());
         QString::from(json.as_str())
@@ -2519,6 +2542,7 @@ impl ffi::PlayerController {
         settings.theme_mode = self.active_theme;
         settings.blur_strength = *self.blur_strength();
         settings.glow_strength = *self.glow_strength();
+        settings.glow_hover_strength = *self.glow_hover_strength();
         let _ = svc.update_settings_async(settings);
     }
 }

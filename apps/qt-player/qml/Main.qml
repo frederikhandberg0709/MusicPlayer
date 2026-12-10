@@ -946,6 +946,7 @@ ApplicationWindow {
                         player: player
                         theme: theme
                         glowStrength: player.glowStrength
+                        glowHoverStrength: player.glowHoverStrength
                         onExpandRequested: window.showFullScreenPlayer = true
                     }
 

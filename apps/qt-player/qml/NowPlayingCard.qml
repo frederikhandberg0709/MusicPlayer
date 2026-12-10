@@ -10,9 +10,21 @@ ColumnLayout {
     required property var player
     required property var theme
 
-    // User "Blur & glow" setting, 0 (off) .. 1. 0.6 is the default look.
+    // User "Artwork glow" setting, 0 (off) .. 1. 0.6 is the default look.
     property real glowStrength: 0.6
     readonly property real glowGain: glowStrength / 0.6
+    // User "Hover glow" setting, 0 (off) .. 1 (really bright): how much the glow swells on hover.
+    property real glowHoverStrength: 0.7
+
+    // 0..1, animated: how far into the hover state we are right now
+    property real hoverLevel: glowStrength > 0.001 && artMouse.containsMouse ? 1.0 : 0.0
+    Behavior on hoverLevel { NumberAnimation { duration: 380; easing.type: Easing.OutCubic } }
+    // Effective boost = animation progress x user strength
+    readonly property real hoverBoost: hoverLevel * glowHoverStrength
+
+    // Base glow level for the playback state, animated so play/pause fades smoothly
+    property real stateLevel: player.hasTrack ? (player.playing ? 0.9 : 0.65) : 0.45
+    Behavior on stateLevel { NumberAnimation { duration: 600; easing.type: Easing.OutCubic } }
 
     signal expandRequested()
 
@@ -65,23 +77,43 @@ ColumnLayout {
         }
 
         // Larger than the art (and pushed down a bit) so the colored halo actually spills out around it.
+        // Base halo. Hovering the cover spreads it wider and brightens it.
         MultiEffect {
             anchors.fill: parent
-            anchors.leftMargin: -14
-            anchors.rightMargin: -14
-            anchors.topMargin: 4
-            anchors.bottomMargin: -26
+            anchors.leftMargin: -14 - 12 * root.hoverBoost
+            anchors.rightMargin: -14 - 12 * root.hoverBoost
+            anchors.topMargin: 4 - 12 * root.hoverBoost
+            anchors.bottomMargin: -26 - 2 * root.hoverBoost
             source: glowSource
             visible: root.glowStrength > 0.001
             autoPaddingEnabled: true
             blurEnabled: true
             blur: 1.0
             blurMax: 64
-            blurMultiplier: 1.0 + root.glowStrength
-            saturation: 0.7
-            brightness: 0.18 * Math.min(1.6, root.glowGain)
-            opacity: Math.min(1.0, root.glowGain * (root.player.hasTrack ? (root.player.playing ? 0.9 : 0.65) : 0.45))
-            Behavior on opacity { NumberAnimation { duration: 600; easing.type: Easing.OutCubic } }
+            blurMultiplier: 1.0 + root.glowStrength + 0.5 * root.hoverBoost
+            saturation: 0.7 + 0.4 * root.hoverBoost
+            brightness: 0.18 * Math.min(1.6, root.glowGain) + 0.3 * root.hoverBoost
+            opacity: Math.min(1.0, root.glowGain * root.stateLevel + root.hoverBoost)
+        }
+
+        // Hover-only intensifier: a second, tighter and much brighter halo stacked on top,
+        // so a high "Hover glow" setting goes well past what one layer can reach.
+        MultiEffect {
+            anchors.fill: parent
+            anchors.margins: -6 - 10 * root.hoverBoost
+            anchors.topMargin: -2 - 8 * root.hoverBoost
+            // Kept tight at the bottom so the bright halo doesn't wash out the labels below
+            anchors.bottomMargin: -2
+            source: glowSource
+            visible: root.hoverBoost > 0.01
+            autoPaddingEnabled: true
+            blurEnabled: true
+            blur: 1.0
+            blurMax: 48
+            blurMultiplier: 1.2
+            saturation: 1.0
+            brightness: 0.55 * root.hoverBoost
+            opacity: Math.min(1.0, 1.1 * root.hoverBoost)
         }
 
         ArtworkImage {

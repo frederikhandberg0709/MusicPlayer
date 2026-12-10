@@ -236,6 +236,7 @@ fn multi_folder_incremental_indexing_artwork_dedup_and_storage_round_trip() {
         theme_mode: ThemeMode::OledBlack,
         blur_strength: 0.35,
         glow_strength: 0.8,
+        glow_hover_strength: 0.9,
     };
     store.save_settings(&settings).expect("save settings");
     drop(store);

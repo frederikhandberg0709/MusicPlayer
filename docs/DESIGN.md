@@ -29,6 +29,7 @@ Rules:
 - Users control the strength in Settings → Appearance, saved in `settings.json` (0 = off, default 0.6):
   - **Background blur** → `player.blurStrength` drives `AmbientBackdrop`.
   - **Artwork glow** → `player.glowStrength` drives the halo in `NowPlayingCard`.
+  - **Hover glow** → `player.glowHoverStrength` (default 0.7): how much the halo spreads and brightens while the pointer is over the art. At high values a second, brighter glow layer stacks on top.
   Each effect must scale with its setting and turn fully off (`visible: false`) at 0.
 - Inside an effect's hidden source item, switch layers with `opacity`, never `visible`: toggling `visible` there doesn't refresh the `MultiEffect`, so the glow silently disappears.
 
