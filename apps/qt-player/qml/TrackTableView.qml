@@ -12,7 +12,7 @@ Item {
     required property var songsModel
     required property var formatTimeFn
 
-    property string sortKey: "default" // "default", "track", "title", "artist", "album", "format", "duration"
+    property string sortKey: "default" // "default", "title", "artist", "album", "format", "duration"
     property bool sortAscending: true
 
     signal addToPlaylistRequested(string trackId, string trackTitle)
@@ -27,13 +27,7 @@ Item {
         var dir = sortAscending ? 1 : -1
         list.sort(function(a, b) {
             var cmp = 0
-            if (sortKey === "track") {
-                var an = a.trackNumber || 0
-                var bn = b.trackNumber || 0
-                cmp = an - bn
-                if (cmp === 0)
-                    cmp = (a.title || "").localeCompare(b.title || "")
-            } else if (sortKey === "title") {
+            if (sortKey === "title") {
                 cmp = (a.title || "").localeCompare(b.title || "")
             } else if (sortKey === "artist") {
                 cmp = (a.artist || "").localeCompare(b.artist || "")
@@ -222,14 +216,6 @@ Item {
                 spacing: 12
 
                 HeaderCell {
-                    Layout.preferredWidth: 30
-                    label: "#"
-                    key: "track"
-                    align: Text.AlignHCenter
-                    accessibleName: qsTr("Sort by track number")
-                }
-
-                HeaderCell {
                     Layout.fillWidth: true
                     Layout.preferredWidth: 220
                     label: qsTr("Title")
@@ -377,30 +363,6 @@ Item {
                     anchors.rightMargin: 14
                     spacing: 12
 
-                    Item {
-                        Layout.preferredWidth: 30
-                        Layout.fillHeight: true
-
-                        Label {
-                            anchors.centerIn: parent
-                            visible: !rowItem.isCurrent
-                            text: modelData.trackNumber ? "" + modelData.trackNumber : "" + (rowItem.index + 1)
-                            color: root.theme.textMuted
-                            font.pixelSize: 12
-                            font.features: { "tnum": 1 }
-                            Accessible.ignored: true
-                        }
-
-                        EqBars {
-                            anchors.centerIn: parent
-                            visible: rowItem.isCurrent
-                            width: 14
-                            height: 12
-                            color: root.theme.accentBright
-                            running: rowItem.isCurrent && player.playing
-                        }
-                    }
-
                     RowLayout {
                         Layout.fillWidth: true
                         Layout.preferredWidth: 220
@@ -413,6 +375,22 @@ Item {
                             source: modelData.artworkUrl || ""
                             radius: 7
                             sourceSize: 96
+
+                            // Now-playing indicator over the cover art
+                            Rectangle {
+                                anchors.fill: parent
+                                visible: rowItem.isCurrent
+                                radius: 7
+                                color: Qt.rgba(0, 0, 0, 0.55)
+
+                                EqBars {
+                                    anchors.centerIn: parent
+                                    width: 14
+                                    height: 12
+                                    color: root.theme.accentBright
+                                    running: rowItem.isCurrent && player.playing
+                                }
+                            }
                         }
 
                         Label {
