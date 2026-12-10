@@ -832,6 +832,7 @@ ApplicationWindow {
         theme: theme
         artworkUrl: player.currentArtworkUrl || ""
         playing: player.playing
+        strength: player.blurStrength
     }
 
     DropArea {
@@ -944,6 +945,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         player: player
                         theme: theme
+                        glowStrength: player.glowStrength
                         onExpandRequested: window.showFullScreenPlayer = true
                     }
 

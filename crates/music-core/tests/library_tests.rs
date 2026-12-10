@@ -234,6 +234,8 @@ fn multi_folder_incremental_indexing_artwork_dedup_and_storage_round_trip() {
         repeat_mode: RepeatMode::All,
         custom_eq_profiles: vec![custom_eq],
         theme_mode: ThemeMode::OledBlack,
+        blur_strength: 0.35,
+        glow_strength: 0.8,
     };
     store.save_settings(&settings).expect("save settings");
     drop(store);

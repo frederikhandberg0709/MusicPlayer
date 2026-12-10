@@ -9,6 +9,9 @@ Item {
     required property var theme
     property string artworkUrl: ""
     property bool playing: false
+    // User "Blur & glow" setting, 0 (off) .. 1. 0.6 is the default look.
+    property real strength: 0.6
+    readonly property real gain: strength / 0.6
 
     readonly property bool hasArt: artworkUrl.length > 0 && artImage.status === Image.Ready
 
@@ -80,12 +83,13 @@ Item {
     MultiEffect {
         anchors.fill: parent
         source: glowSource
+        visible: root.strength > 0.001
         blurEnabled: true
         blur: 1.0
         blurMax: 64
-        blurMultiplier: 1.5
+        blurMultiplier: 1.0 + root.strength
         saturation: 0.25
-        opacity: root.theme.backdropOpacity * (root.hasArt ? (root.playing ? 1.0 : 0.75) : 0.7)
+        opacity: Math.min(1.0, root.theme.backdropOpacity * root.gain * (root.hasArt ? (root.playing ? 1.0 : 0.75) : 0.7))
         Behavior on opacity { NumberAnimation { duration: 700; easing.type: Easing.OutCubic } }
     }
 

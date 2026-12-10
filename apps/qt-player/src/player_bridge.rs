@@ -208,6 +208,8 @@ mod ffi {
         #[qproperty(i32, library_revision, cxx_name = "libraryRevision")]
         #[qproperty(QString, theme_mode, cxx_name = "themeMode")]
         #[qproperty(QString, theme_display_name, cxx_name = "themeDisplayName")]
+        #[qproperty(f64, blur_strength, cxx_name = "blurStrength")]
+        #[qproperty(f64, glow_strength, cxx_name = "glowStrength")]
         #[qproperty(i32, waveform_revision, cxx_name = "waveformRevision")]
         #[qproperty(bool, waveform_loading, cxx_name = "waveformLoading")]
         #[qproperty(QString, media_backend_name, cxx_name = "mediaBackendName")]
@@ -503,6 +505,14 @@ mod ffi {
         fn cycle_theme_mode(self: Pin<&mut PlayerController>);
 
         #[qinvokable]
+        #[cxx_name = "applyBlurStrength"]
+        fn apply_blur_strength(self: Pin<&mut PlayerController>, strength: f64);
+
+        #[qinvokable]
+        #[cxx_name = "applyGlowStrength"]
+        fn apply_glow_strength(self: Pin<&mut PlayerController>, strength: f64);
+
+        #[qinvokable]
         #[cxx_name = "waveformPeaksJson"]
         fn waveform_peaks_json(self: &PlayerController) -> QString;
     }
@@ -554,6 +564,8 @@ pub struct PlayerControllerRust {
     library_revision: i32,
     theme_mode: QString,
     theme_display_name: QString,
+    blur_strength: f64,
+    glow_strength: f64,
     waveform_revision: i32,
     waveform_loading: bool,
     media_backend_name: QString,
@@ -627,6 +639,16 @@ impl PlayerControllerRust {
         let shuffle = restored.shuffle_mode;
         let repeat = restored.repeat_mode;
         let active_theme = restored.theme_mode;
+        let initial_blur = if restored.blur_strength.is_finite() {
+            restored.blur_strength.clamp(0.0, 1.0)
+        } else {
+            music_core::library::storage::DEFAULT_BLUR_STRENGTH
+        };
+        let initial_glow = if restored.glow_strength.is_finite() {
+            restored.glow_strength.clamp(0.0, 1.0)
+        } else {
+            music_core::library::storage::DEFAULT_GLOW_STRENGTH
+        };
 
         let mut queue = PlaybackQueue::new();
         queue.set_shuffle(shuffle);
@@ -710,6 +732,8 @@ impl PlayerControllerRust {
             library_revision: rev as i32,
             theme_mode: QString::from(active_theme.as_key()),
             theme_display_name: QString::from(active_theme.display_name()),
+            blur_strength: initial_blur,
+            glow_strength: initial_glow,
             waveform_revision: 1,
             waveform_loading: false,
             media_backend_name: QString::from(media_backend_name),
@@ -2205,6 +2229,30 @@ impl ffi::PlayerController {
         self.as_mut().apply_theme_mode(&key);
     }
 
+    fn apply_blur_strength(mut self: Pin<&mut Self>, strength: f64) {
+        if !strength.is_finite() {
+            return;
+        }
+        let clamped = strength.clamp(0.0, 1.0);
+        if (clamped - *self.blur_strength()).abs() < 1e-6 {
+            return;
+        }
+        self.as_mut().set_blur_strength(clamped);
+        self.persist_current_settings();
+    }
+
+    fn apply_glow_strength(mut self: Pin<&mut Self>, strength: f64) {
+        if !strength.is_finite() {
+            return;
+        }
+        let clamped = strength.clamp(0.0, 1.0);
+        if (clamped - *self.glow_strength()).abs() < 1e-6 {
+            return;
+        }
+        self.as_mut().set_glow_strength(clamped);
+        self.persist_current_settings();
+    }
+
     fn waveform_peaks_json(&self) -> QString {
         let json = serde_json::to_string(&self.waveform_peaks).unwrap_or_else(|_| "[]".to_string());
         QString::from(json.as_str())
@@ -2469,6 +2517,8 @@ impl ffi::PlayerController {
         settings.shuffle_mode = self.queue.shuffle();
         settings.repeat_mode = self.queue.repeat();
         settings.theme_mode = self.active_theme;
+        settings.blur_strength = *self.blur_strength();
+        settings.glow_strength = *self.glow_strength();
         let _ = svc.update_settings_async(settings);
     }
 }

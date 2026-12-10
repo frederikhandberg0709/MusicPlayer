@@ -26,6 +26,11 @@ Rules:
 - Glow belongs to **one or two** things on screen at a time (the art and the play button). If everything glows, nothing does.
 - Use `QtQuick.Effects` / `MultiEffect` (Qt 6.5+). Blur small sources (`sourceSize` 64–128 px) for performance.
 - OLED theme keeps effects dimmer (`theme.backdropOpacity`), so blacks stay black.
+- Users control the strength in Settings → Appearance, saved in `settings.json` (0 = off, default 0.6):
+  - **Background blur** → `player.blurStrength` drives `AmbientBackdrop`.
+  - **Artwork glow** → `player.glowStrength` drives the halo in `NowPlayingCard`.
+  Each effect must scale with its setting and turn fully off (`visible: false`) at 0.
+- Inside an effect's hidden source item, switch layers with `opacity`, never `visible`: toggling `visible` there doesn't refresh the `MultiEffect`, so the glow silently disappears.
 
 ## Color
 

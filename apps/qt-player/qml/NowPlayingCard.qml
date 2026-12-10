@@ -10,6 +10,10 @@ ColumnLayout {
     required property var player
     required property var theme
 
+    // User "Blur & glow" setting, 0 (off) .. 1. 0.6 is the default look.
+    property real glowStrength: 0.6
+    readonly property real glowGain: glowStrength / 0.6
+
     signal expandRequested()
 
     spacing: 0
@@ -26,7 +30,12 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.preferredHeight: width
 
-        // Glow: a blurred copy of the artwork (or the accent gradient) bleeding out behind the art
+        readonly property bool glowHasArt: root.artUrl.length > 0 && glowImage.status === Image.Ready
+
+        // Glow: a blurred copy of the artwork (or the accent gradient) bleeding out behind the art.
+        // Switch layers with opacity, never `visible`: toggling visibility of children inside this
+        // hidden effect source does not reliably refresh the MultiEffect, so the glow vanished
+        // once a song started playing.
         Item {
             id: glowSource
             anchors.fill: parent
@@ -40,13 +49,12 @@ ColumnLayout {
                 sourceSize.height: 96
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true
-                visible: root.artUrl.length > 0 && status === Image.Ready
+                opacity: artArea.glowHasArt ? 1.0 : 0.0
             }
 
             Rectangle {
                 anchors.fill: parent
-                // Note: check status, not glowImage.visible — the parent is hidden, so visible is always false.
-                visible: !(root.artUrl.length > 0 && glowImage.status === Image.Ready)
+                opacity: artArea.glowHasArt ? 0.0 : 1.0
                 radius: root.theme.radiusLg
                 gradient: Gradient {
                     orientation: Gradient.Horizontal
@@ -56,19 +64,23 @@ ColumnLayout {
             }
         }
 
+        // Larger than the art (and pushed down a bit) so the colored halo actually spills out around it.
         MultiEffect {
             anchors.fill: parent
-            anchors.margins: -2
-            anchors.topMargin: 16
-            anchors.bottomMargin: -16
-            brightness: 0.12
+            anchors.leftMargin: -14
+            anchors.rightMargin: -14
+            anchors.topMargin: 4
+            anchors.bottomMargin: -26
             source: glowSource
+            visible: root.glowStrength > 0.001
             autoPaddingEnabled: true
             blurEnabled: true
             blur: 1.0
             blurMax: 64
-            saturation: 0.5
-            opacity: root.player.hasTrack ? (root.player.playing ? 0.85 : 0.6) : 0.35
+            blurMultiplier: 1.0 + root.glowStrength
+            saturation: 0.7
+            brightness: 0.18 * Math.min(1.6, root.glowGain)
+            opacity: Math.min(1.0, root.glowGain * (root.player.hasTrack ? (root.player.playing ? 0.9 : 0.65) : 0.45))
             Behavior on opacity { NumberAnimation { duration: 600; easing.type: Easing.OutCubic } }
         }
 

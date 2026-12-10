@@ -16,6 +16,54 @@ Dialog {
     signal requestOpenShortcuts()
 
     title: qsTr("Settings")
+
+    // Labeled 0..1 strength slider for a visual effect ("Off" at 0)
+    component EffectSlider: ColumnLayout {
+        id: effect
+        property string label: ""
+        property string hint: ""
+        property real value: 0.0
+        signal moved(real newValue)
+        spacing: 2
+
+        RowLayout {
+            Layout.fillWidth: true
+
+            Label {
+                Layout.fillWidth: true
+                text: effect.label
+                color: root.theme.textSecondary
+                font.pixelSize: 12
+            }
+
+            Label {
+                text: effectSlider.value <= 0.001 ? qsTr("Off") : qsTr("%1%").arg(Math.round(effectSlider.value * 100))
+                color: root.theme.textMuted
+                font.pixelSize: 12
+                font.features: { "tnum": 1 }
+            }
+        }
+
+        Slider {
+            id: effectSlider
+            Layout.fillWidth: true
+            from: 0.0
+            to: 1.0
+            stepSize: 0.05
+            value: effect.value
+            Accessible.role: Accessible.Slider
+            Accessible.name: qsTr("%1 strength, %2 percent").arg(effect.label).arg(Math.round(value * 100))
+            onMoved: effect.moved(value)
+        }
+
+        Label {
+            Layout.fillWidth: true
+            text: effect.hint
+            color: root.theme.textMuted
+            font.pixelSize: 11
+            wrapMode: Text.Wrap
+        }
+    }
     modal: true
     anchors.centerIn: Overlay.overlay
     standardButtons: Dialog.Close
@@ -98,6 +146,32 @@ Dialog {
                                         onClicked: root.player.applyThemeMode(modelData.key)
                                     }
                                 }
+                            }
+
+                            EffectSlider {
+                                Layout.fillWidth: true
+                                Layout.topMargin: 6
+                                label: qsTr("Background blur")
+                                hint: qsTr("Blurred album art tinting the window behind everything.")
+                                value: root.player.blurStrength
+                                onMoved: function(v) { root.player.applyBlurStrength(v) }
+                            }
+
+                            EffectSlider {
+                                Layout.fillWidth: true
+                                Layout.topMargin: 4
+                                label: qsTr("Artwork glow")
+                                hint: qsTr("Colored halo around the Now Playing album art.")
+                                value: root.player.glowStrength
+                                onMoved: function(v) { root.player.applyGlowStrength(v) }
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Turn effects off to save battery.")
+                                color: root.theme.textMuted
+                                font.pixelSize: 11
+                                wrapMode: Text.Wrap
                             }
                         }
                     }

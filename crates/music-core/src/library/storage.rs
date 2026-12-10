@@ -68,7 +68,16 @@ pub struct AppSettings {
     pub repeat_mode: RepeatMode,
     pub custom_eq_profiles: Vec<EqProfile>,
     pub theme_mode: ThemeMode,
+    /// Strength of the blurred-artwork backdrop behind the window, 0.0 (off) to 1.0.
+    pub blur_strength: f64,
+    /// Strength of the colored glow around the Now Playing artwork, 0.0 (off) to 1.0.
+    pub glow_strength: f64,
 }
+
+/// Default strength of the UI backdrop blur.
+pub const DEFAULT_BLUR_STRENGTH: f64 = 0.6;
+/// Default strength of the artwork glow.
+pub const DEFAULT_GLOW_STRENGTH: f64 = 0.6;
 
 impl Default for AppSettings {
     fn default() -> Self {
@@ -82,6 +91,8 @@ impl Default for AppSettings {
             repeat_mode: RepeatMode::Off,
             custom_eq_profiles: Vec::new(),
             theme_mode: ThemeMode::Dark,
+            blur_strength: DEFAULT_BLUR_STRENGTH,
+            glow_strength: DEFAULT_GLOW_STRENGTH,
         }
     }
 }
