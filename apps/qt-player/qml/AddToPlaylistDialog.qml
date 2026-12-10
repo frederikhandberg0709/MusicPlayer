@@ -183,23 +183,20 @@ Popup {
     }
 
     background: Item {
-        // Soft drop shadow under the card
+        // Soft drop shadow under the card. Analytic (no texture), so it follows the card as the
+        // popup grows; a MultiEffect over a hidden source kept its first size and left the
+        // bottom of a taller card unpainted.
+        RectangularShadow {
+            anchors.fill: parent
+            radius: 20
+            offset.y: 14
+            blur: 48
+            color: root.theme.modalShadow
+        }
         Rectangle {
-            id: shadowSource
             anchors.fill: parent
             radius: 20
             color: root.theme.bgModal
-            visible: false
-        }
-        MultiEffect {
-            anchors.fill: parent
-            source: shadowSource
-            shadowEnabled: true
-            shadowColor: root.theme.modalShadow
-            shadowBlur: 1.0
-            blurMax: 48
-            shadowVerticalOffset: 14
-            autoPaddingEnabled: true
         }
         // Faint accent glow along the top edge, tinted by the playing cover
         Rectangle {
