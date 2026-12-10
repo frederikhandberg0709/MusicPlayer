@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Effects
 import QtQuick.Layouts
 import Music.Player
 
@@ -11,10 +12,67 @@ Rectangle {
     required property var queueState
     required property var formatTimeFn
 
-    property int draggingQueueIndex: -1
 
     signal closeRequested()
     signal addToPlaylistRequested(string trackId, string trackTitle)
+
+    // Visual content of an Up Next row, shared by the list rows and the lifted copy
+    // that follows the pointer while a row is being dragged.
+    component QueueTrackRow: Rectangle {
+        id: queueRow
+
+        property var theme
+        property var formatTimeFn
+        property var track: ({})
+        property bool highlighted: false
+        property bool outlined: false
+        property bool lifted: false
+
+        radius: 7
+        color: lifted ? theme.bgElevated : (highlighted ? theme.bgRowHover : theme.bgSurfaceAlt)
+        border.color: outlined ? theme.borderAccent : theme.borderSubtle
+        border.width: 1
+
+        Behavior on color { ColorAnimation { duration: 140 } }
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 12
+            anchors.rightMargin: 4
+            spacing: 6
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+
+                Label {
+                    Layout.fillWidth: true
+                    text: queueRow.track.title || ""
+                    color: queueRow.theme.textPrimary
+                    font.pixelSize: 12
+                    font.weight: Font.Medium
+                    elide: Text.ElideRight
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: queueRow.track.artist || ""
+                    color: queueRow.theme.textSecondary
+                    font.pixelSize: 11
+                    elide: Text.ElideRight
+                }
+            }
+
+            Label {
+                visible: queueRow.track.durationSecs !== undefined
+                text: queueRow.formatTimeFn && queueRow.track.durationSecs !== undefined ? queueRow.formatTimeFn(queueRow.track.durationSecs) : ""
+                color: queueRow.theme.textMuted
+                font.pixelSize: 11
+                font.family: "monospace"
+                Layout.rightMargin: 6
+            }
+        }
+    }
 
     function openUpNextMenu(idx, track, sourceItem, x, y) {
         if (!track)
@@ -285,163 +343,114 @@ Rectangle {
                     : ScrollBar.AlwaysOff
             }
 
+            ListReorder {
+                id: queueReorder
+                view: upNextList
+                ghost: queueDragGhost
+                rowHeight: 48
+                onMoveRequested: function(from, to) { player.reorderQueue(from, to) }
+            }
+
             delegate: Item {
                 id: qRow
                 required property int index
                 required property var modelData
                 width: ListView.view.width
-                height: 48
+                height: queueReorder.rowHeight
 
-                DropArea {
-                    id: qDropArea
+                readonly property bool isDragging: queueReorder.from === index
+                readonly property bool isContextTarget: upNextContextMenu.opened && upNextContextMenu.contextIndex === index
+                readonly property int slotShift: queueReorder.shiftFor(index)
+
+                MouseArea {
+                    id: qMouse
                     anchors.fill: parent
-                    keys: ["queue-item"]
-                    onDropped: function(drop) {
-                        var fromIdx = root.draggingQueueIndex
-                        var toIdx = qRow.index
-                        root.draggingQueueIndex = -1
-                        if (fromIdx >= 0 && fromIdx !== toIdx) {
-                            player.reorderQueue(fromIdx, toIdx)
+                    hoverEnabled: true
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    cursorShape: qRow.isDragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+
+                    property real pressY: 0
+                    property bool canDrag: false
+                    property bool dragged: false
+
+                    onPressed: function(mouse) {
+                        pressY = mouse.y
+                        dragged = false
+                        // Mouse drags reorder the row; touch drags keep scrolling the list.
+                        canDrag = mouse.button === Qt.LeftButton && !queueReorder.active
+                            && (mouse.source === undefined || mouse.source === Qt.MouseEventNotSynthesized)
+                        preventStealing = canDrag
+                    }
+                    onPositionChanged: function(mouse) {
+                        if (!pressed || !canDrag)
+                            return
+                        var pointerY = mapToItem(upNextList, mouse.x, mouse.y).y
+                        if (dragged) {
+                            queueReorder.move(pointerY)
+                        } else if (Math.abs(mouse.y - pressY) >= Qt.styleHints.startDragDistance) {
+                            dragged = true
+                            queueReorder.begin(qRow.index, qRow.modelData, qRow, pressY, pointerY)
                         }
-                        drop.acceptProposedAction()
+                    }
+                    onReleased: if (dragged) queueReorder.end(true)
+                    onCanceled: if (dragged) queueReorder.end(false)
+                    onClicked: function(mouse) {
+                        if (dragged)
+                            return
+                        if (mouse.button === Qt.RightButton) {
+                            root.openUpNextMenu(qRow.index, qRow.modelData, qMouse, mouse.x, mouse.y)
+                        } else {
+                            player.playQueueIndex(qRow.index)
+                        }
+                    }
+                    onPressAndHold: function(mouse) {
+                        if (dragged)
+                            return
+                        root.openUpNextMenu(qRow.index, qRow.modelData, qMouse, mouse.x, mouse.y)
                     }
                 }
 
-                Rectangle {
-                    anchors.fill: parent
-                    radius: 7
-                    readonly property bool isContextTarget: upNextContextMenu.opened && upNextContextMenu.contextIndex === qRow.index
-                    color: (qMouse.containsMouse || isContextTarget) ? root.theme.bgRowHover : root.theme.bgSurfaceAlt
-                    border.color: (qDropArea.containsDrag || isContextTarget) ? root.theme.borderAccent : root.theme.borderSubtle
-                    border.width: 1
+                QueueTrackRow {
+                    width: parent.width
+                    height: parent.height
+                    y: qRow.slotShift * queueReorder.rowStride
+                    Behavior on y { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+                    visible: !qRow.isDragging
+                    theme: root.theme
+                    formatTimeFn: root.formatTimeFn
+                    track: qRow.modelData
+                    highlighted: (qMouse.containsMouse && !queueReorder.active) || qRow.isContextTarget
+                    outlined: qRow.isContextTarget
 
                     Accessible.role: Accessible.ListItem
-                    Accessible.name: qsTr("Queued track %1: %2 by %3").arg(qRow.index + 1).arg(modelData.title).arg(modelData.artist)
-
-                    MouseArea {
-                        id: qMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        acceptedButtons: Qt.LeftButton | Qt.RightButton
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: function(mouse) {
-                            if (mouse.button === Qt.RightButton) {
-                                root.openUpNextMenu(qRow.index, modelData, qMouse, mouse.x, mouse.y)
-                            } else {
-                                player.playQueueIndex(qRow.index)
-                            }
-                        }
-                        onPressAndHold: function(mouse) {
-                            root.openUpNextMenu(qRow.index, modelData, qMouse, mouse.x, mouse.y)
-                        }
-                    }
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 6
-                        anchors.rightMargin: 4
-                        spacing: 6
-
-                        Rectangle {
-                            Layout.preferredWidth: 18
-                            Layout.preferredHeight: 32
-                            color: "transparent"
-
-                            Label {
-                                anchors.centerIn: parent
-                                text: "⋮⋮"
-                                color: root.theme.textMuted
-                                font.pixelSize: 13
-                                Accessible.ignored: true
-                            }
-
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.OpenHandCursor
-                                drag.target: qDragProxy
-                                drag.axis: Drag.YAxis
-                                onPressed: function(mouse) {
-                                    root.draggingQueueIndex = qRow.index
-                                    var pt = mapToItem(upNextList, mouse.x, mouse.y)
-                                    qDragProxy.y = pt.y - 20
-                                    qDragProxy.labelText = modelData.title
-                                    qDragProxy.visible = true
-                                }
-                                onPositionChanged: function(mouse) {
-                                    if (pressed) {
-                                        var pt = mapToItem(upNextList, mouse.x, mouse.y)
-                                        qDragProxy.y = pt.y - 20
-                                    }
-                                }
-                                onReleased: {
-                                    qDragProxy.Drag.drop()
-                                    qDragProxy.visible = false
-                                    root.draggingQueueIndex = -1
-                                }
-                            }
-                        }
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 1
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: modelData.title
-                                color: root.theme.textPrimary
-                                font.pixelSize: 12
-                                font.weight: Font.Medium
-                                elide: Text.ElideRight
-                            }
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: modelData.artist
-                                color: root.theme.textSecondary
-                                font.pixelSize: 11
-                                elide: Text.ElideRight
-                            }
-                        }
-
-                        Label {
-                            visible: modelData.durationSecs !== undefined
-                            text: root.formatTimeFn(modelData.durationSecs)
-                            color: root.theme.textMuted
-                            font.pixelSize: 11
-                            font.family: "monospace"
-                            Layout.rightMargin: 6
-                        }
-                    }
+                    Accessible.name: qsTr("Queued track %1: %2 by %3").arg(qRow.index + 1).arg(qRow.modelData.title).arg(qRow.modelData.artist)
                 }
             }
 
-            Rectangle {
-                id: qDragProxy
-                property string labelText: ""
-                visible: false
+            // The dragged row, lifted above the list while it follows the pointer.
+            QueueTrackRow {
+                id: queueDragGhost
+                visible: queueReorder.active
                 width: upNextList.width
-                height: 40
-                radius: 7
-                color: root.theme.accent
-                border.color: root.theme.accentBright
-                opacity: 0.9
+                height: queueReorder.rowHeight
                 z: 100
+                theme: root.theme
+                formatTimeFn: root.formatTimeFn
+                track: queueReorder.item || ({})
+                lifted: queueReorder.lifted
+                outlined: true
 
-                Drag.active: visible
-                Drag.keys: ["queue-item"]
-                Drag.hotSpot.x: width / 2
-                Drag.hotSpot.y: height / 2
-
-                Label {
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.left: parent.left
-                    anchors.leftMargin: 12
-                    anchors.right: parent.right
-                    anchors.rightMargin: 12
-                    text: "⋮⋮ " + qDragProxy.labelText
-                    color: root.theme.textOnAccent
-                    font.pixelSize: 12
-                    elide: Text.ElideRight
+                layer.enabled: visible
+                layer.effect: MultiEffect {
+                    shadowEnabled: true
+                    shadowColor: root.theme.modalShadow
+                    shadowBlur: 0.9
+                    blurMax: 32
+                    shadowOpacity: queueDragGhost.lifted ? 0.9 : 0.0
+                    shadowVerticalOffset: queueDragGhost.lifted ? 6 : 0
+                    autoPaddingEnabled: true
+                    Behavior on shadowOpacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                    Behavior on shadowVerticalOffset { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
                 }
             }
         }

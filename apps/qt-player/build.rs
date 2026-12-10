@@ -56,7 +56,8 @@ fn main() {
             .qml_file("qml/AmbientBackdrop.qml")
             .qml_file("qml/CrossfadeImage.qml")
             .qml_file("qml/PillToolTip.qml")
-            .qml_file("qml/AddToPlaylistDialog.qml"),
+            .qml_file("qml/AddToPlaylistDialog.qml")
+            .qml_file("qml/ListReorder.qml"),
     )
     .qt_module("Quick")
     .include_dir("src")

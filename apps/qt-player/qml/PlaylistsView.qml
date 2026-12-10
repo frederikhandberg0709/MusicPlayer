@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Effects
 import QtQuick.Layouts
 import Music.Player
 
@@ -15,11 +16,126 @@ Item {
 
     property string selectedPlaylistId: ""
     property var selectedPlaylistTracks: []
-    property int draggingTrackIndex: -1
 
     signal requestRefreshPlaylists()
     signal requestImportM3u()
     signal requestExportM3u(string playlistId, string playlistName)
+
+    // Visual content of a playlist track row, shared by the list rows and the lifted
+    // copy that follows the pointer while a row is being dragged.
+    component PlaylistTrackRow: Rectangle {
+        id: trackRow
+
+        property var theme
+        property var formatTimeFn
+        property bool compact: false
+        property var track: ({})
+        property int number: 0
+        property bool isCurrent: false
+        property bool highlighted: false
+        property bool outlined: false
+        property bool lifted: false
+
+        signal menuRequested(Item anchor)
+
+        radius: 8
+        opacity: track.missing ? 0.65 : 1.0
+        color: isCurrent ? theme.bgRowSelected
+             : lifted ? theme.bgElevated
+             : highlighted ? theme.bgRowHover
+             : theme.bgSurfaceAlt
+        border.color: outlined ? theme.borderAccent : "transparent"
+        border.width: 1
+
+        Behavior on color { ColorAnimation { duration: 140 } }
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 8
+            anchors.rightMargin: 8
+            spacing: 8
+
+            Label {
+                text: trackRow.number + "."
+                color: trackRow.theme.textMuted
+                font.pixelSize: 12
+                font.family: "monospace"
+                Layout.preferredWidth: 26
+                horizontalAlignment: Text.AlignRight
+            }
+
+            // Artwork
+            Rectangle {
+                Layout.preferredWidth: 36
+                Layout.preferredHeight: 36
+                radius: 5
+                color: trackRow.theme.bgArtwork
+                clip: true
+
+                Image {
+                    anchors.fill: parent
+                    source: trackRow.track.artworkUrl || ""
+                    fillMode: Image.PreserveAspectCrop
+                    asynchronous: true
+                    cache: true
+                    visible: status === Image.Ready
+                }
+
+                Label {
+                    anchors.centerIn: parent
+                    visible: !trackRow.track.artworkUrl || trackRow.track.artworkUrl.length === 0
+                    text: trackRow.track.missing ? "!" : "♪"
+                    color: trackRow.track.missing ? trackRow.theme.warningText : trackRow.theme.textMuted
+                    font.pixelSize: 16
+                    Accessible.ignored: true
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+
+                Label {
+                    Layout.fillWidth: true
+                    text: trackRow.track.title || ""
+                    color: trackRow.track.missing ? trackRow.theme.warningText : (trackRow.isCurrent ? trackRow.theme.textAccent : trackRow.theme.textPrimary)
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                    elide: Text.ElideRight
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: trackRow.track.missing
+                          ? qsTr("Missing: %1 (auto-relinks when moved into a watched folder)").arg(trackRow.track.relativePath)
+                          : qsTr("%1 • %2").arg(trackRow.track.artist).arg(trackRow.track.album)
+                    color: trackRow.theme.textSecondary
+                    font.pixelSize: 11
+                    elide: Text.ElideRight
+                }
+            }
+
+            Label {
+                visible: !trackRow.compact
+                text: trackRow.formatTimeFn ? trackRow.formatTimeFn(trackRow.track.durationSecs) : ""
+                color: trackRow.theme.textSecondary
+                font.pixelSize: 12
+                font.family: "monospace"
+            }
+
+            ToolButton {
+                id: menuButton
+                visible: trackRow.compact
+                text: "⋯"
+                implicitWidth: 36
+                implicitHeight: 36
+                font.pixelSize: 16
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("More options for %1").arg(trackRow.track.title)
+                onClicked: trackRow.menuRequested(menuButton)
+            }
+        }
+    }
 
     function selectedPlaylistObj() {
         for (var i = 0; i < playlistsModel.length; i++) {
@@ -735,7 +851,8 @@ Item {
                     wrapMode: Text.Wrap
                 }
 
-                // Drag-and-drop reorderable playlist tracks
+                // Rows reorder by dragging them: the row lifts off the list, follows the
+                // pointer, and the rows around it slide aside to make room.
                 ListView {
                     id: playlistTracksList
                     visible: root.selectedPlaylistTracks.length > 0
@@ -752,243 +869,125 @@ Item {
                             : ScrollBar.AlwaysOff
                     }
 
+                    ListReorder {
+                        id: trackReorder
+                        view: playlistTracksList
+                        ghost: trackDragGhost
+                        rowHeight: 56
+                        onMoveRequested: function(from, to) {
+                            if (player.reorderPlaylistTrack(root.selectedPlaylistId, from, to))
+                                root.refreshSelectedTracks()
+                        }
+                    }
+
                     delegate: Item {
                         id: rowContainer
                         required property int index
                         required property var modelData
                         width: ListView.view.width
-                        height: 56
+                        height: trackReorder.rowHeight
 
                         readonly property bool isCurrent: !modelData.missing && player.currentFilePath === modelData.absolutePath
-                        readonly property bool isDragging: root.draggingTrackIndex === index
+                        readonly property bool isDragging: trackReorder.from === index
                         readonly property bool isContextTarget: trackContextMenu.opened && trackContextMenu.contextIndex === index
+                        readonly property int slotShift: trackReorder.shiftFor(index)
 
-                        DropArea {
-                            id: rowDropArea
+                        MouseArea {
+                            id: rowMouse
                             anchors.fill: parent
-                            keys: ["playlist-track"]
-                            onDropped: function(drop) {
-                                var fromIdx = root.draggingTrackIndex
-                                var toIdx = rowContainer.index
-                                root.draggingTrackIndex = -1
-                                if (fromIdx >= 0 && fromIdx !== toIdx) {
-                                    player.reorderPlaylistTrack(root.selectedPlaylistId, fromIdx, toIdx)
-                                    root.refreshSelectedTracks()
+                            hoverEnabled: true
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            cursorShape: rowContainer.isDragging ? Qt.ClosedHandCursor : (rowContainer.modelData.missing ? Qt.ArrowCursor : Qt.PointingHandCursor)
+
+                            property real pressY: 0
+                            property bool canDrag: false
+                            property bool dragged: false
+
+                            onPressed: function(mouse) {
+                                pressY = mouse.y
+                                dragged = false
+                                // Mouse drags reorder the row; touch drags keep scrolling the list.
+                                canDrag = mouse.button === Qt.LeftButton && !trackReorder.active
+                                    && (mouse.source === undefined || mouse.source === Qt.MouseEventNotSynthesized)
+                                preventStealing = canDrag
+                            }
+                            onPositionChanged: function(mouse) {
+                                if (!pressed || !canDrag)
+                                    return
+                                var pointerY = mapToItem(playlistTracksList, mouse.x, mouse.y).y
+                                if (dragged) {
+                                    trackReorder.move(pointerY)
+                                } else if (Math.abs(mouse.y - pressY) >= Qt.styleHints.startDragDistance) {
+                                    dragged = true
+                                    trackReorder.begin(rowContainer.index, rowContainer.modelData, rowContainer, pressY, pointerY)
                                 }
-                                drop.acceptProposedAction()
+                            }
+                            onReleased: if (dragged) trackReorder.end(true)
+                            onCanceled: if (dragged) trackReorder.end(false)
+                            onClicked: function(mouse) {
+                                if (dragged)
+                                    return
+                                if (mouse.button === Qt.RightButton) {
+                                    root.openTrackContextMenu(rowContainer.index, rowContainer.modelData, rowMouse, mouse.x, mouse.y)
+                                } else if (!rowContainer.modelData.missing) {
+                                    player.playPlaylist(root.selectedPlaylistId, rowContainer.index, false)
+                                }
+                            }
+                            onPressAndHold: function(mouse) {
+                                if (dragged)
+                                    return
+                                root.openTrackContextMenu(rowContainer.index, rowContainer.modelData, rowMouse, mouse.x, mouse.y)
                             }
                         }
 
-                        // Drop target top accent line
-                        Rectangle {
-                            visible: rowDropArea.containsDrag && root.draggingTrackIndex !== rowContainer.index
-                            anchors.top: parent.top
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            height: 2
-                            color: root.theme.borderAccent
-                            z: 10
-                        }
-
-                        Rectangle {
-                            id: trackRowRect
+                        PlaylistTrackRow {
                             width: parent.width
                             height: parent.height
-                            radius: 8
-                            opacity: rowContainer.isDragging ? 0.55 : (modelData.missing ? 0.65 : 1.0)
-                            color: rowContainer.isCurrent ? root.theme.bgRowSelected : ((rowMouse.containsMouse || rowContainer.isContextTarget) ? root.theme.bgRowHover : root.theme.bgSurfaceAlt)
-                            border.color: rowDropArea.containsDrag ? root.theme.borderAccent : ((rowContainer.isCurrent || rowContainer.isContextTarget) ? root.theme.borderAccent : "transparent")
-                            border.width: 1
-
-                            Drag.active: dragHandleMouse.drag.active
-                            Drag.keys: ["playlist-track"]
-                            Drag.hotSpot.x: width / 2
-                            Drag.hotSpot.y: height / 2
-
-                            MouseArea {
-                                id: rowMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                cursorShape: modelData.missing ? Qt.ArrowCursor : Qt.PointingHandCursor
-                                onClicked: function(mouse) {
-                                    if (mouse.button === Qt.RightButton) {
-                                        root.openTrackContextMenu(rowContainer.index, modelData, rowMouse, mouse.x, mouse.y)
-                                    } else if (!modelData.missing) {
-                                        player.playPlaylist(root.selectedPlaylistId, rowContainer.index, false)
-                                    }
-                                }
-                                onPressAndHold: function(mouse) {
-                                    root.openTrackContextMenu(rowContainer.index, modelData, rowMouse, mouse.x, mouse.y)
-                                }
-                            }
-
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: 8
-                                anchors.rightMargin: 8
-                                spacing: 8
-
-                                // Drag handle
-                                Rectangle {
-                                    Layout.preferredWidth: 24
-                                    Layout.preferredHeight: 36
-                                    radius: 4
-                                    color: dragHandleMouse.containsMouse ? root.theme.bgElevated : "transparent"
-
-                                    Label {
-                                        anchors.centerIn: parent
-                                        text: "⋮⋮"
-                                        color: root.theme.textMuted
-                                        font.pixelSize: 14
-                                        Accessible.ignored: true
-                                    }
-
-                                    MouseArea {
-                                        id: dragHandleMouse
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.OpenHandCursor
-                                        drag.target: dragProxy
-                                        drag.axis: Drag.YAxis
-
-                                        onPressed: function(mouse) {
-                                            root.draggingTrackIndex = rowContainer.index
-                                            var pt = mapToItem(playlistTracksList, mouse.x, mouse.y)
-                                            dragProxy.x = 0
-                                            dragProxy.y = pt.y - 24
-                                            dragProxy.labelText = modelData.title
-                                            dragProxy.visible = true
-                                        }
-
-                                        onPositionChanged: function(mouse) {
-                                            if (pressed) {
-                                                var pt = mapToItem(playlistTracksList, mouse.x, mouse.y)
-                                                dragProxy.y = pt.y - 24
-                                            }
-                                        }
-
-                                        onReleased: {
-                                            dragProxy.Drag.drop()
-                                            dragProxy.visible = false
-                                            root.draggingTrackIndex = -1
-                                        }
-                                    }
-                                }
-
-                                Label {
-                                    text: (rowContainer.index + 1) + "."
-                                    color: root.theme.textMuted
-                                    font.pixelSize: 12
-                                    font.family: "monospace"
-                                    Layout.preferredWidth: 26
-                                    horizontalAlignment: Text.AlignRight
-                                }
-
-                                // Artwork
-                                Rectangle {
-                                    Layout.preferredWidth: 36
-                                    Layout.preferredHeight: 36
-                                    radius: 5
-                                    color: root.theme.bgArtwork
-                                    clip: true
-
-                                    Image {
-                                        anchors.fill: parent
-                                        source: modelData.artworkUrl || ""
-                                        fillMode: Image.PreserveAspectCrop
-                                        asynchronous: true
-                                        cache: true
-                                        visible: status === Image.Ready
-                                    }
-
-                                    Label {
-                                        anchors.centerIn: parent
-                                        visible: !modelData.artworkUrl || modelData.artworkUrl.length === 0
-                                        text: modelData.missing ? "!" : "♪"
-                                        color: modelData.missing ? root.theme.warningText : root.theme.textMuted
-                                        font.pixelSize: 16
-                                        Accessible.ignored: true
-                                    }
-                                }
-
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 1
-
-                                    Label {
-                                        Layout.fillWidth: true
-                                        text: modelData.title
-                                        color: modelData.missing ? root.theme.warningText : (rowContainer.isCurrent ? root.theme.textAccent : root.theme.textPrimary)
-                                        font.pixelSize: 13
-                                        font.weight: Font.Medium
-                                        elide: Text.ElideRight
-                                    }
-
-                                    Label {
-                                        Layout.fillWidth: true
-                                        text: modelData.missing
-                                              ? qsTr("Missing: %1 (auto-relinks when moved into a watched folder)").arg(modelData.relativePath)
-                                              : qsTr("%1 • %2").arg(modelData.artist).arg(modelData.album)
-                                        color: root.theme.textSecondary
-                                        font.pixelSize: 11
-                                        elide: Text.ElideRight
-                                    }
-                                }
-
-                                Label {
-                                    visible: !root.isCompact
-                                    text: root.formatTimeFn(modelData.durationSecs)
-                                    color: root.theme.textSecondary
-                                    font.pixelSize: 12
-                                    font.family: "monospace"
-                                }
-
-                                ToolButton {
-                                    id: plTrackCompactMenuBtn
-                                    visible: root.isCompact
-                                    text: "⋯"
-                                    implicitWidth: 36
-                                    implicitHeight: 36
-                                    font.pixelSize: 16
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: qsTr("More options for %1").arg(modelData.title)
-                                    onClicked: root.openTrackContextMenu(rowContainer.index, modelData, plTrackCompactMenuBtn, 0, plTrackCompactMenuBtn.height)
-                                }
+                            y: rowContainer.slotShift * trackReorder.rowStride
+                            Behavior on y { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+                            visible: !rowContainer.isDragging
+                            theme: root.theme
+                            formatTimeFn: root.formatTimeFn
+                            compact: root.isCompact
+                            track: rowContainer.modelData
+                            number: rowContainer.index + 1 + rowContainer.slotShift
+                            isCurrent: rowContainer.isCurrent
+                            highlighted: (rowMouse.containsMouse && !trackReorder.active) || rowContainer.isContextTarget
+                            outlined: rowContainer.isCurrent || rowContainer.isContextTarget
+                            onMenuRequested: function(anchor) {
+                                root.openTrackContextMenu(rowContainer.index, rowContainer.modelData, anchor, 0, anchor.height)
                             }
                         }
                     }
 
-                    // Floating visual proxy for drag-and-drop reordering
-                    Rectangle {
-                        id: dragProxy
-                        property string labelText: ""
-                        visible: false
+                    // The dragged row, lifted above the list while it follows the pointer.
+                    PlaylistTrackRow {
+                        id: trackDragGhost
+                        readonly property var dragTrack: trackReorder.item || ({})
+                        visible: trackReorder.active
                         width: playlistTracksList.width
-                        height: 44
-                        radius: 8
-                        color: root.theme.accent
-                        border.color: root.theme.accentBright
-                        border.width: 1
-                        opacity: 0.9
+                        height: trackReorder.rowHeight
                         z: 100
+                        theme: root.theme
+                        formatTimeFn: root.formatTimeFn
+                        compact: root.isCompact
+                        track: dragTrack
+                        number: trackReorder.to + 1
+                        isCurrent: !!dragTrack.absolutePath && !dragTrack.missing && player.currentFilePath === dragTrack.absolutePath
+                        lifted: trackReorder.lifted
+                        outlined: true
 
-                        Drag.active: visible
-                        Drag.keys: ["playlist-track"]
-                        Drag.hotSpot.x: width / 2
-                        Drag.hotSpot.y: height / 2
-
-                        Label {
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.left: parent.left
-                            anchors.leftMargin: 16
-                            anchors.right: parent.right
-                            anchors.rightMargin: 16
-                            text: "⋮⋮  " + dragProxy.labelText
-                            color: root.theme.textOnAccent
-                            font.pixelSize: 13
-                            font.weight: Font.DemiBold
-                            elide: Text.ElideRight
+                        layer.enabled: visible
+                        layer.effect: MultiEffect {
+                            shadowEnabled: true
+                            shadowColor: root.theme.modalShadow
+                            shadowBlur: 0.9
+                            blurMax: 32
+                            shadowOpacity: trackDragGhost.lifted ? 0.9 : 0.0
+                            shadowVerticalOffset: trackDragGhost.lifted ? 8 : 0
+                            autoPaddingEnabled: true
+                            Behavior on shadowOpacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                            Behavior on shadowVerticalOffset { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
                         }
                     }
                 }
