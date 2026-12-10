@@ -13,6 +13,117 @@ Rectangle {
     property int draggingQueueIndex: -1
 
     signal closeRequested()
+    signal addToPlaylistRequested(string trackId, string trackTitle)
+
+    function openUpNextMenu(idx, track, sourceItem, x, y) {
+        if (!track)
+            return
+        upNextContextMenu.contextIndex = idx
+        upNextContextMenu.contextTrack = track
+        upNextContextMenu.popup(sourceItem, x, y)
+    }
+
+    function openUpcomingMenu(idx, track, sourceItem, x, y) {
+        if (!track)
+            return
+        upcomingContextMenu.contextIndex = idx
+        upcomingContextMenu.contextTrack = track
+        upcomingContextMenu.popup(sourceItem, x, y)
+    }
+
+    Menu {
+        id: upNextContextMenu
+        popupType: Popup.Native
+        property int contextIndex: -1
+        property var contextTrack: null
+
+        onClosed: {
+            contextIndex = -1
+        }
+
+        MenuItem {
+            text: qsTr("Play Now")
+            enabled: upNextContextMenu.contextIndex >= 0
+            onTriggered: player.playQueueIndex(upNextContextMenu.contextIndex)
+        }
+
+        MenuItem {
+            text: qsTr("Add to Playlist...")
+            enabled: upNextContextMenu.contextTrack !== null
+            onTriggered: {
+                if (upNextContextMenu.contextTrack)
+                    root.addToPlaylistRequested(upNextContextMenu.contextTrack.id, upNextContextMenu.contextTrack.title)
+            }
+        }
+
+        MenuSeparator {}
+
+        MenuItem {
+            text: qsTr("Move Up")
+            enabled: upNextContextMenu.contextIndex > 0
+            onTriggered: {
+                var idx = upNextContextMenu.contextIndex
+                if (idx > 0)
+                    player.reorderQueue(idx, idx - 1)
+            }
+        }
+
+        MenuItem {
+            text: qsTr("Move Down")
+            enabled: upNextContextMenu.contextIndex >= 0 && upNextContextMenu.contextIndex < (root.queueState.upNext || []).length - 1
+            onTriggered: {
+                var idx = upNextContextMenu.contextIndex
+                if (idx >= 0 && idx < (root.queueState.upNext || []).length - 1)
+                    player.reorderQueue(idx, idx + 1)
+            }
+        }
+
+        MenuSeparator {}
+
+        MenuItem {
+            text: qsTr("Remove from Queue")
+            enabled: upNextContextMenu.contextIndex >= 0
+            onTriggered: player.removeFromQueue(upNextContextMenu.contextIndex)
+        }
+    }
+
+    Menu {
+        id: upcomingContextMenu
+        popupType: Popup.Native
+        property int contextIndex: -1
+        property var contextTrack: null
+
+        onClosed: {
+            contextIndex = -1
+        }
+
+        MenuItem {
+            text: qsTr("Play Next")
+            enabled: upcomingContextMenu.contextTrack !== null
+            onTriggered: {
+                if (upcomingContextMenu.contextTrack)
+                    player.playNext(upcomingContextMenu.contextTrack.id)
+            }
+        }
+
+        MenuItem {
+            text: qsTr("Add to Up Next Queue")
+            enabled: upcomingContextMenu.contextTrack !== null
+            onTriggered: {
+                if (upcomingContextMenu.contextTrack)
+                    player.addToQueue(upcomingContextMenu.contextTrack.id)
+            }
+        }
+
+        MenuItem {
+            text: qsTr("Add to Playlist...")
+            enabled: upcomingContextMenu.contextTrack !== null
+            onTriggered: {
+                if (upcomingContextMenu.contextTrack)
+                    root.addToPlaylistRequested(upcomingContextMenu.contextTrack.id, upcomingContextMenu.contextTrack.title)
+            }
+        }
+    }
 
     color: root.theme.bgSurface
 
@@ -153,7 +264,7 @@ Rectangle {
         Label {
             visible: (root.queueState.upNext || []).length === 0
             Layout.fillWidth: true
-            text: qsTr("Queue is empty. Use \"Next\" or \"+Q\" on any track to queue songs without changing your playlist.")
+            text: qsTr("Queue is empty. Right-click any track to \"Play Next\" or \"Add to Up Next Queue\" without changing your playlist.")
             color: root.theme.textMuted
             font.pixelSize: 12
             wrapMode: Text.Wrap
@@ -194,8 +305,9 @@ Rectangle {
                 Rectangle {
                     anchors.fill: parent
                     radius: 7
-                    color: qMouse.containsMouse ? root.theme.bgRowHover : root.theme.bgSurfaceAlt
-                    border.color: qDropArea.containsDrag ? root.theme.borderAccent : root.theme.borderSubtle
+                    readonly property bool isContextTarget: upNextContextMenu.opened && upNextContextMenu.contextIndex === qRow.index
+                    color: (qMouse.containsMouse || isContextTarget) ? root.theme.bgRowHover : root.theme.bgSurfaceAlt
+                    border.color: (qDropArea.containsDrag || isContextTarget) ? root.theme.borderAccent : root.theme.borderSubtle
                     border.width: 1
 
                     Accessible.role: Accessible.ListItem
@@ -205,8 +317,18 @@ Rectangle {
                         id: qMouse
                         anchors.fill: parent
                         hoverEnabled: true
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: player.playQueueIndex(qRow.index)
+                        onClicked: function(mouse) {
+                            if (mouse.button === Qt.RightButton) {
+                                root.openUpNextMenu(qRow.index, modelData, qMouse, mouse.x, mouse.y)
+                            } else {
+                                player.playQueueIndex(qRow.index)
+                            }
+                        }
+                        onPressAndHold: function(mouse) {
+                            root.openUpNextMenu(qRow.index, modelData, qMouse, mouse.x, mouse.y)
+                        }
                     }
 
                     RowLayout {
@@ -276,33 +398,13 @@ Rectangle {
                             }
                         }
 
-                        ToolButton {
-                            text: "↑"
-                            enabled: qRow.index > 0
-                            implicitWidth: 24
-                            implicitHeight: 24
-                            Accessible.role: Accessible.Button
-                            Accessible.name: qsTr("Move %1 up in queue").arg(modelData.title)
-                            onClicked: player.reorderQueue(qRow.index, qRow.index - 1)
-                        }
-
-                        ToolButton {
-                            text: "↓"
-                            enabled: qRow.index < (root.queueState.upNext || []).length - 1
-                            implicitWidth: 24
-                            implicitHeight: 24
-                            Accessible.role: Accessible.Button
-                            Accessible.name: qsTr("Move %1 down in queue").arg(modelData.title)
-                            onClicked: player.reorderQueue(qRow.index, qRow.index + 1)
-                        }
-
-                        ToolButton {
-                            text: "×"
-                            implicitWidth: 24
-                            implicitHeight: 24
-                            Accessible.role: Accessible.Button
-                            Accessible.name: qsTr("Remove %1 from queue").arg(modelData.title)
-                            onClicked: player.removeFromQueue(qRow.index)
+                        Label {
+                            visible: modelData.durationSecs !== undefined
+                            text: root.formatTimeFn(modelData.durationSecs)
+                            color: root.theme.textMuted
+                            font.pixelSize: 11
+                            font.family: "monospace"
+                            Layout.rightMargin: 6
                         }
                     }
                 }
@@ -365,13 +467,31 @@ Rectangle {
             ScrollBar.vertical: ScrollBar {}
 
             delegate: Rectangle {
+                id: upcomingRow
+                required property int index
                 required property var modelData
                 width: ListView.view.width
                 height: 44
                 radius: 6
-                color: root.theme.bgSurfaceAlt
-                border.color: root.theme.borderSubtle
-                border.width: root.theme.isLight ? 1 : 0
+                readonly property bool isContextTarget: upcomingContextMenu.opened && upcomingContextMenu.contextIndex === index
+                color: (upcomingMouse.containsMouse || isContextTarget) ? root.theme.bgRowHover : root.theme.bgSurfaceAlt
+                border.color: isContextTarget ? root.theme.borderAccent : root.theme.borderSubtle
+                border.width: (isContextTarget || root.theme.isLight) ? 1 : 0
+
+                MouseArea {
+                    id: upcomingMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    onClicked: function(mouse) {
+                        if (mouse.button === Qt.RightButton) {
+                            root.openUpcomingMenu(upcomingRow.index, modelData, upcomingMouse, mouse.x, mouse.y)
+                        }
+                    }
+                    onPressAndHold: function(mouse) {
+                        root.openUpcomingMenu(upcomingRow.index, modelData, upcomingMouse, mouse.x, mouse.y)
+                    }
+                }
 
                 RowLayout {
                     anchors.fill: parent

@@ -76,6 +76,84 @@ Item {
         player.playTrackList(JSON.stringify(ids), idx)
     }
 
+    function openSongContextMenu(idx, track, sourceItem, x, y) {
+        if (!track)
+            return
+        songContextMenu.contextIndex = idx
+        songContextMenu.contextTrack = track
+        if (sourceItem !== undefined && sourceItem !== null) {
+            songContextMenu.popup(sourceItem, x, y)
+        } else {
+            songContextMenu.popup()
+        }
+    }
+
+    Menu {
+        id: songContextMenu
+        popupType: Popup.Native
+        property int contextIndex: -1
+        property var contextTrack: null
+
+        onClosed: {
+            contextIndex = -1
+        }
+
+        MenuItem {
+            text: qsTr("Play")
+            enabled: songContextMenu.contextIndex >= 0
+            onTriggered: root.playSearchSongAt(songContextMenu.contextIndex)
+        }
+
+        MenuSeparator {}
+
+        MenuItem {
+            text: qsTr("Play Next")
+            enabled: songContextMenu.contextTrack !== null
+            onTriggered: {
+                if (songContextMenu.contextTrack)
+                    player.playNext(songContextMenu.contextTrack.id)
+            }
+        }
+
+        MenuItem {
+            text: qsTr("Add to Up Next Queue")
+            enabled: songContextMenu.contextTrack !== null
+            onTriggered: {
+                if (songContextMenu.contextTrack)
+                    player.addToQueue(songContextMenu.contextTrack.id)
+            }
+        }
+
+        MenuItem {
+            text: qsTr("Add to Playlist...")
+            enabled: songContextMenu.contextTrack !== null
+            onTriggered: {
+                if (songContextMenu.contextTrack)
+                    root.requestAddTrackToPlaylist(songContextMenu.contextTrack.id, songContextMenu.contextTrack.title)
+            }
+        }
+
+        MenuSeparator {}
+
+        MenuItem {
+            text: qsTr("Go to Artist")
+            enabled: songContextMenu.contextTrack !== null && !!(songContextMenu.contextTrack.artist && songContextMenu.contextTrack.artist.length > 0)
+            onTriggered: {
+                if (songContextMenu.contextTrack && songContextMenu.contextTrack.artist)
+                    root.openArtist(songContextMenu.contextTrack.artist)
+            }
+        }
+
+        MenuItem {
+            text: qsTr("Go to Album")
+            enabled: songContextMenu.contextTrack !== null && !!(songContextMenu.contextTrack.album && songContextMenu.contextTrack.album.length > 0)
+            onTriggered: {
+                if (songContextMenu.contextTrack && songContextMenu.contextTrack.album)
+                    root.openAlbum(songContextMenu.contextTrack.album)
+            }
+        }
+    }
+
     Component.onCompleted: refreshSearch()
 
     ColumnLayout {
@@ -462,14 +540,16 @@ Item {
                     Repeater {
                         model: root.resultSongs
                         delegate: Rectangle {
+                            id: searchSongRow
                             required property int index
                             required property var modelData
                             Layout.fillWidth: true
                             implicitHeight: root.isCompact ? 60 : 48
                             radius: 8
                             readonly property bool isCurrent: player.currentFilePath === modelData.absolutePath
-                            color: isCurrent ? root.theme.bgRowSelected : (sMouse.containsMouse ? root.theme.bgRowHover : root.theme.bgSurfaceAlt)
-                            border.color: isCurrent ? root.theme.borderAccent : "transparent"
+                            readonly property bool isContextTarget: songContextMenu.opened && songContextMenu.contextIndex === index
+                            color: isCurrent ? root.theme.bgRowSelected : ((sMouse.containsMouse || isContextTarget) ? root.theme.bgRowHover : root.theme.bgSurfaceAlt)
+                            border.color: (isCurrent || isContextTarget) ? root.theme.borderAccent : "transparent"
                             border.width: 1
 
                             Accessible.role: Accessible.ListItem
@@ -479,8 +559,18 @@ Item {
                                 id: sMouse
                                 anchors.fill: parent
                                 hoverEnabled: true
+                                acceptedButtons: Qt.LeftButton | Qt.RightButton
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: root.playSearchSongAt(index)
+                                onClicked: function(mouse) {
+                                    if (mouse.button === Qt.RightButton) {
+                                        root.openSongContextMenu(searchSongRow.index, modelData, sMouse, mouse.x, mouse.y)
+                                    } else {
+                                        root.playSearchSongAt(searchSongRow.index)
+                                    }
+                                }
+                                onPressAndHold: function(mouse) {
+                                    root.openSongContextMenu(searchSongRow.index, modelData, sMouse, mouse.x, mouse.y)
+                                }
                             }
 
                             RowLayout {
@@ -562,34 +652,15 @@ Item {
                                 }
 
                                 ToolButton {
-                                    visible: !root.isCompact
-                                    text: "Next"
-                                    implicitHeight: 28
-                                    ToolTip.visible: hovered
-                                    ToolTip.text: qsTr("Play Next")
+                                    id: searchCompactMenuBtn
+                                    visible: root.isCompact
+                                    text: "⋯"
+                                    implicitWidth: 36
+                                    implicitHeight: 36
+                                    font.pixelSize: 16
                                     Accessible.role: Accessible.Button
-                                    Accessible.name: qsTr("Play %1 next").arg(modelData.title)
-                                    onClicked: player.playNext(modelData.id)
-                                }
-
-                                ToolButton {
-                                    text: "+Q"
-                                    implicitHeight: 28
-                                    ToolTip.visible: hovered
-                                    ToolTip.text: qsTr("Add to Up Next Queue")
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: qsTr("Add %1 to queue").arg(modelData.title)
-                                    onClicked: player.addToQueue(modelData.id)
-                                }
-
-                                ToolButton {
-                                    text: "+Pl"
-                                    implicitHeight: 28
-                                    ToolTip.visible: hovered
-                                    ToolTip.text: qsTr("Add to Playlist")
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: qsTr("Add %1 to playlist").arg(modelData.title)
-                                    onClicked: root.requestAddTrackToPlaylist(modelData.id, modelData.title)
+                                    Accessible.name: qsTr("More options for %1").arg(modelData.title)
+                                    onClicked: root.openSongContextMenu(searchSongRow.index, modelData, searchCompactMenuBtn, 0, searchCompactMenuBtn.height)
                                 }
                             }
                         }

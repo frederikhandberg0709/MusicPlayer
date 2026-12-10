@@ -1163,6 +1163,18 @@ ApplicationWindow {
                             onAddToPlaylistRequested: function(trackId, trackTitle) {
                                 window.openAddTrackToPlaylistDialog(trackId, trackTitle)
                             }
+                            onOpenArtistRequested: function(artist) {
+                                window.selectedArtistFilter = artist
+                                window.selectedAlbumFilter = ""
+                                window.librarySubTab = 0
+                                window.refreshLibraryModels()
+                            }
+                            onOpenAlbumRequested: function(album) {
+                                window.selectedArtistFilter = ""
+                                window.selectedAlbumFilter = album
+                                window.librarySubTab = 0
+                                window.refreshLibraryModels()
+                            }
                         }
 
                         // ALBUMS GRID VIEW
@@ -1458,6 +1470,9 @@ ApplicationWindow {
                 queueState: window.queueState
                 formatTimeFn: window.formatTime
                 onCloseRequested: window.showQueuePanel = false
+                onAddToPlaylistRequested: function(trackId, trackTitle) {
+                    window.openAddTrackToPlaylistDialog(trackId, trackTitle)
+                }
             }
         }
 
@@ -1855,6 +1870,9 @@ ApplicationWindow {
             queueState: window.queueState
             formatTimeFn: window.formatTime
             onCloseRequested: window.showQueuePanel = false
+            onAddToPlaylistRequested: function(trackId, trackTitle) {
+                window.openAddTrackToPlaylistDialog(trackId, trackTitle)
+            }
         }
     }
 }

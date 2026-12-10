@@ -62,6 +62,165 @@ Item {
     onPlaylistsModelChanged: refreshSelectedTracks()
     onSelectedPlaylistIdChanged: refreshSelectedTracks()
 
+    function openPlaylistContextMenu(playlistObj, sourceItem, x, y) {
+        if (!playlistObj)
+            return
+        playlistContextMenu.contextPlaylist = playlistObj
+        playlistContextMenu.popup(sourceItem, x, y)
+    }
+
+    function openTrackContextMenu(idx, track, sourceItem, x, y) {
+        if (!track)
+            return
+        trackContextMenu.contextIndex = idx
+        trackContextMenu.contextTrack = track
+        trackContextMenu.popup(sourceItem, x, y)
+    }
+
+    Menu {
+        id: playlistContextMenu
+        popupType: Popup.Native
+        property var contextPlaylist: null
+
+        onClosed: {
+            contextPlaylist = null
+        }
+
+        MenuItem {
+            text: qsTr("Play")
+            enabled: playlistContextMenu.contextPlaylist !== null && playlistContextMenu.contextPlaylist.trackCount > 0
+            onTriggered: {
+                if (playlistContextMenu.contextPlaylist)
+                    player.playPlaylist(playlistContextMenu.contextPlaylist.id, 0, false)
+            }
+        }
+
+        MenuItem {
+            text: qsTr("Shuffle Play")
+            enabled: playlistContextMenu.contextPlaylist !== null && playlistContextMenu.contextPlaylist.trackCount > 0
+            onTriggered: {
+                if (playlistContextMenu.contextPlaylist)
+                    player.playPlaylist(playlistContextMenu.contextPlaylist.id, -1, true)
+            }
+        }
+
+        MenuSeparator {}
+
+        MenuItem {
+            text: qsTr("Rename...")
+            enabled: playlistContextMenu.contextPlaylist !== null
+            onTriggered: {
+                if (playlistContextMenu.contextPlaylist) {
+                    root.selectPlaylist(playlistContextMenu.contextPlaylist.id)
+                    renameDialog.open()
+                }
+            }
+        }
+
+        MenuItem {
+            text: qsTr("Export M3U8...")
+            enabled: playlistContextMenu.contextPlaylist !== null
+            onTriggered: {
+                if (playlistContextMenu.contextPlaylist) {
+                    root.requestExportM3u(playlistContextMenu.contextPlaylist.id, playlistContextMenu.contextPlaylist.name)
+                }
+            }
+        }
+
+        MenuSeparator {}
+
+        MenuItem {
+            text: qsTr("Delete...")
+            enabled: playlistContextMenu.contextPlaylist !== null
+            onTriggered: {
+                if (playlistContextMenu.contextPlaylist) {
+                    root.selectPlaylist(playlistContextMenu.contextPlaylist.id)
+                    deleteDialog.open()
+                }
+            }
+        }
+    }
+
+    Menu {
+        id: trackContextMenu
+        popupType: Popup.Native
+        property int contextIndex: -1
+        property var contextTrack: null
+
+        onClosed: {
+            contextIndex = -1
+        }
+
+        MenuItem {
+            text: qsTr("Play")
+            enabled: trackContextMenu.contextTrack !== null && !trackContextMenu.contextTrack.missing
+            onTriggered: {
+                if (trackContextMenu.contextIndex >= 0)
+                    player.playPlaylist(root.selectedPlaylistId, trackContextMenu.contextIndex, false)
+            }
+        }
+
+        MenuSeparator {}
+
+        MenuItem {
+            text: qsTr("Play Next")
+            enabled: trackContextMenu.contextTrack !== null && !trackContextMenu.contextTrack.missing
+            onTriggered: {
+                if (trackContextMenu.contextTrack)
+                    player.playNext(trackContextMenu.contextTrack.id)
+            }
+        }
+
+        MenuItem {
+            text: qsTr("Add to Up Next Queue")
+            enabled: trackContextMenu.contextTrack !== null && !trackContextMenu.contextTrack.missing
+            onTriggered: {
+                if (trackContextMenu.contextTrack)
+                    player.addToQueue(trackContextMenu.contextTrack.id)
+            }
+        }
+
+        MenuSeparator {}
+
+        MenuItem {
+            text: qsTr("Move Up")
+            enabled: trackContextMenu.contextIndex > 0
+            onTriggered: {
+                var idx = trackContextMenu.contextIndex
+                if (idx > 0) {
+                    player.reorderPlaylistTrack(root.selectedPlaylistId, idx, idx - 1)
+                    root.refreshSelectedTracks()
+                }
+            }
+        }
+
+        MenuItem {
+            text: qsTr("Move Down")
+            enabled: trackContextMenu.contextIndex >= 0 && trackContextMenu.contextIndex < root.selectedPlaylistTracks.length - 1
+            onTriggered: {
+                var idx = trackContextMenu.contextIndex
+                if (idx >= 0 && idx < root.selectedPlaylistTracks.length - 1) {
+                    player.reorderPlaylistTrack(root.selectedPlaylistId, idx, idx + 1)
+                    root.refreshSelectedTracks()
+                }
+            }
+        }
+
+        MenuSeparator {}
+
+        MenuItem {
+            text: qsTr("Remove from Playlist")
+            enabled: trackContextMenu.contextIndex >= 0
+            onTriggered: {
+                if (trackContextMenu.contextIndex >= 0) {
+                    player.removeTrackFromPlaylist(root.selectedPlaylistId, trackContextMenu.contextIndex)
+                    root.refreshSelectedTracks()
+                    root.requestRefreshPlaylists()
+                }
+            }
+        }
+    }
+
     // Create Playlist Dialog
     Dialog {
         id: createDialog
@@ -354,8 +513,9 @@ Item {
                         height: 52
                         radius: 8
                         readonly property bool isSelected: modelData.id === root.selectedPlaylistId
-                        color: isSelected ? root.theme.bgRowSelected : (plMouse.containsMouse ? root.theme.bgRowHover : root.theme.bgSurfaceAlt)
-                        border.color: isSelected ? root.theme.borderAccent : "transparent"
+                        readonly property bool isContextTarget: playlistContextMenu.opened && playlistContextMenu.contextPlaylist && playlistContextMenu.contextPlaylist.id === modelData.id
+                        color: isSelected ? root.theme.bgRowSelected : ((plMouse.containsMouse || isContextTarget) ? root.theme.bgRowHover : root.theme.bgSurfaceAlt)
+                        border.color: (isSelected || isContextTarget) ? root.theme.borderAccent : "transparent"
                         border.width: 1
 
                         Accessible.role: Accessible.ListItem
@@ -365,8 +525,18 @@ Item {
                             id: plMouse
                             anchors.fill: parent
                             hoverEnabled: true
+                            acceptedButtons: Qt.LeftButton | Qt.RightButton
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: root.selectPlaylist(modelData.id)
+                            onClicked: function(mouse) {
+                                if (mouse.button === Qt.RightButton) {
+                                    root.openPlaylistContextMenu(modelData, plMouse, mouse.x, mouse.y)
+                                } else {
+                                    root.selectPlaylist(modelData.id)
+                                }
+                            }
+                            onPressAndHold: function(mouse) {
+                                root.openPlaylistContextMenu(modelData, plMouse, mouse.x, mouse.y)
+                            }
                         }
 
                         ColumnLayout {
@@ -546,7 +716,7 @@ Item {
                     visible: root.selectedPlaylistTracks.length === 0
                     Layout.fillWidth: true
                     Layout.topMargin: 16
-                    text: qsTr("This playlist is empty. Use \"+ Add Songs\" above or click \"+Pl\" on any track in Library or Search.")
+                    text: qsTr("This playlist is empty. Use \"+ Add Songs\" above or right-click any track in Library or Search to add it.")
                     color: root.theme.textSecondary
                     font.pixelSize: 13
                     wrapMode: Text.Wrap
@@ -572,6 +742,7 @@ Item {
 
                         readonly property bool isCurrent: !modelData.missing && player.currentFilePath === modelData.absolutePath
                         readonly property bool isDragging: root.draggingTrackIndex === index
+                        readonly property bool isContextTarget: trackContextMenu.opened && trackContextMenu.contextIndex === index
 
                         DropArea {
                             id: rowDropArea
@@ -606,8 +777,8 @@ Item {
                             height: parent.height
                             radius: 8
                             opacity: rowContainer.isDragging ? 0.55 : (modelData.missing ? 0.65 : 1.0)
-                            color: rowContainer.isCurrent ? root.theme.bgRowSelected : (rowMouse.containsMouse ? root.theme.bgRowHover : root.theme.bgSurfaceAlt)
-                            border.color: rowDropArea.containsDrag ? root.theme.borderAccent : (rowContainer.isCurrent ? root.theme.borderAccent : "transparent")
+                            color: rowContainer.isCurrent ? root.theme.bgRowSelected : ((rowMouse.containsMouse || rowContainer.isContextTarget) ? root.theme.bgRowHover : root.theme.bgSurfaceAlt)
+                            border.color: rowDropArea.containsDrag ? root.theme.borderAccent : ((rowContainer.isCurrent || rowContainer.isContextTarget) ? root.theme.borderAccent : "transparent")
                             border.width: 1
 
                             Drag.active: dragHandleMouse.drag.active
@@ -619,11 +790,17 @@ Item {
                                 id: rowMouse
                                 anchors.fill: parent
                                 hoverEnabled: true
+                                acceptedButtons: Qt.LeftButton | Qt.RightButton
                                 cursorShape: modelData.missing ? Qt.ArrowCursor : Qt.PointingHandCursor
-                                onClicked: {
-                                    if (!modelData.missing) {
+                                onClicked: function(mouse) {
+                                    if (mouse.button === Qt.RightButton) {
+                                        root.openTrackContextMenu(rowContainer.index, modelData, rowMouse, mouse.x, mouse.y)
+                                    } else if (!modelData.missing) {
                                         player.playPlaylist(root.selectedPlaylistId, rowContainer.index, false)
                                     }
+                                }
+                                onPressAndHold: function(mouse) {
+                                    root.openTrackContextMenu(rowContainer.index, modelData, rowMouse, mouse.x, mouse.y)
                                 }
                             }
 
@@ -749,70 +926,15 @@ Item {
                                 }
 
                                 ToolButton {
-                                    text: "↑"
-                                    enabled: rowContainer.index > 0
-                                    implicitWidth: 28
-                                    implicitHeight: 28
-                                    ToolTip.visible: hovered
-                                    ToolTip.text: qsTr("Move up")
+                                    id: plTrackCompactMenuBtn
+                                    visible: root.isCompact
+                                    text: "⋯"
+                                    implicitWidth: 36
+                                    implicitHeight: 36
+                                    font.pixelSize: 16
                                     Accessible.role: Accessible.Button
-                                    Accessible.name: qsTr("Move %1 up").arg(modelData.title)
-                                    onClicked: {
-                                        player.reorderPlaylistTrack(root.selectedPlaylistId, rowContainer.index, rowContainer.index - 1)
-                                        root.refreshSelectedTracks()
-                                    }
-                                }
-
-                                ToolButton {
-                                    text: "↓"
-                                    enabled: rowContainer.index < root.selectedPlaylistTracks.length - 1
-                                    implicitWidth: 28
-                                    implicitHeight: 28
-                                    ToolTip.visible: hovered
-                                    ToolTip.text: qsTr("Move down")
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: qsTr("Move %1 down").arg(modelData.title)
-                                    onClicked: {
-                                        player.reorderPlaylistTrack(root.selectedPlaylistId, rowContainer.index, rowContainer.index + 1)
-                                        root.refreshSelectedTracks()
-                                    }
-                                }
-
-                                ToolButton {
-                                    visible: !modelData.missing && !root.isCompact
-                                    text: "Next"
-                                    implicitHeight: 28
-                                    ToolTip.visible: hovered
-                                    ToolTip.text: qsTr("Play Next")
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: qsTr("Play %1 next").arg(modelData.title)
-                                    onClicked: player.playNext(modelData.id)
-                                }
-
-                                ToolButton {
-                                    visible: !modelData.missing && !root.isCompact
-                                    text: "+Q"
-                                    implicitHeight: 28
-                                    ToolTip.visible: hovered
-                                    ToolTip.text: qsTr("Add to Up Next Queue")
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: qsTr("Add %1 to queue").arg(modelData.title)
-                                    onClicked: player.addToQueue(modelData.id)
-                                }
-
-                                ToolButton {
-                                    text: "×"
-                                    implicitWidth: 28
-                                    implicitHeight: 28
-                                    ToolTip.visible: hovered
-                                    ToolTip.text: qsTr("Remove from playlist")
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: qsTr("Remove %1 from playlist").arg(modelData.title)
-                                    onClicked: {
-                                        player.removeTrackFromPlaylist(root.selectedPlaylistId, rowContainer.index)
-                                        root.refreshSelectedTracks()
-                                        root.requestRefreshPlaylists()
-                                    }
+                                    Accessible.name: qsTr("More options for %1").arg(modelData.title)
+                                    onClicked: root.openTrackContextMenu(rowContainer.index, modelData, plTrackCompactMenuBtn, 0, plTrackCompactMenuBtn.height)
                                 }
                             }
                         }

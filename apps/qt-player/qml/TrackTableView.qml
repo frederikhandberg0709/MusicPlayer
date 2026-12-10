@@ -15,6 +15,8 @@ Item {
     property bool sortAscending: true
 
     signal addToPlaylistRequested(string trackId, string trackTitle)
+    signal openArtistRequested(string artist)
+    signal openAlbumRequested(string album)
 
     readonly property var sortedSongs: {
         var list = (root.songsModel || []).slice()
@@ -74,6 +76,84 @@ Item {
             ids.push(list[i].id)
         }
         player.playTrackList(JSON.stringify(ids), idx)
+    }
+
+    function openRowContextMenu(idx, track, sourceItem, x, y) {
+        if (!track)
+            return
+        rowContextMenu.contextIndex = idx
+        rowContextMenu.contextTrack = track
+        if (sourceItem !== undefined && sourceItem !== null) {
+            rowContextMenu.popup(sourceItem, x, y)
+        } else {
+            rowContextMenu.popup()
+        }
+    }
+
+    Menu {
+        id: rowContextMenu
+        popupType: Popup.Native
+        property int contextIndex: -1
+        property var contextTrack: null
+
+        onClosed: {
+            contextIndex = -1
+        }
+
+        MenuItem {
+            text: qsTr("Play")
+            enabled: rowContextMenu.contextIndex >= 0
+            onTriggered: root.playSortedAt(rowContextMenu.contextIndex)
+        }
+
+        MenuSeparator {}
+
+        MenuItem {
+            text: qsTr("Play Next")
+            enabled: rowContextMenu.contextTrack !== null
+            onTriggered: {
+                if (rowContextMenu.contextTrack)
+                    player.playNext(rowContextMenu.contextTrack.id)
+            }
+        }
+
+        MenuItem {
+            text: qsTr("Add to Up Next Queue")
+            enabled: rowContextMenu.contextTrack !== null
+            onTriggered: {
+                if (rowContextMenu.contextTrack)
+                    player.addToQueue(rowContextMenu.contextTrack.id)
+            }
+        }
+
+        MenuItem {
+            text: qsTr("Add to Playlist...")
+            enabled: rowContextMenu.contextTrack !== null
+            onTriggered: {
+                if (rowContextMenu.contextTrack)
+                    root.addToPlaylistRequested(rowContextMenu.contextTrack.id, rowContextMenu.contextTrack.title)
+            }
+        }
+
+        MenuSeparator {}
+
+        MenuItem {
+            text: qsTr("Go to Artist")
+            enabled: rowContextMenu.contextTrack !== null && !!(rowContextMenu.contextTrack.artist && rowContextMenu.contextTrack.artist.length > 0)
+            onTriggered: {
+                if (rowContextMenu.contextTrack && rowContextMenu.contextTrack.artist)
+                    root.openArtistRequested(rowContextMenu.contextTrack.artist)
+            }
+        }
+
+        MenuItem {
+            text: qsTr("Go to Album")
+            enabled: rowContextMenu.contextTrack !== null && !!(rowContextMenu.contextTrack.album && rowContextMenu.contextTrack.album.length > 0)
+            onTriggered: {
+                if (rowContextMenu.contextTrack && rowContextMenu.contextTrack.album)
+                    root.openAlbumRequested(rowContextMenu.contextTrack.album)
+            }
+        }
     }
 
     ColumnLayout {
@@ -158,15 +238,6 @@ Item {
                     Accessible.name: qsTr("Sort by duration")
                     onClicked: root.toggleSort("duration")
                 }
-
-                Label {
-                    Layout.preferredWidth: 126
-                    text: qsTr("Actions")
-                    color: root.theme.textMuted
-                    font.pixelSize: 11
-                    font.weight: Font.DemiBold
-                    horizontalAlignment: Text.AlignRight
-                }
             }
         }
 
@@ -196,6 +267,14 @@ Item {
                     root.playSortedAt(currentIndex)
                 }
             }
+            Keys.onMenuPressed: {
+                if (currentIndex >= 0 && currentIndex < root.sortedSongs.length) {
+                    var item = currentItem
+                    if (item) {
+                        root.openRowContextMenu(currentIndex, root.sortedSongs[currentIndex], item, item.width / 2, item.height / 2)
+                    }
+                }
+            }
 
             delegate: Rectangle {
                 id: rowItem
@@ -207,16 +286,17 @@ Item {
 
                 readonly property bool isCurrent: player.currentFilePath === modelData.absolutePath
                 readonly property bool isFocusedRow: trackListView.activeFocus && trackListView.currentIndex === index
+                readonly property bool isContextTarget: rowContextMenu.opened && rowContextMenu.contextIndex === index
 
                 color: isCurrent
                     ? root.theme.bgRowSelected
-                    : (rowMouse.containsMouse
+                    : ((rowMouse.containsMouse || isContextTarget)
                        ? root.theme.bgRowHover
                        : (index % 2 === 1 ? root.theme.bgRowAlt : root.theme.bgSurfaceAlt))
                 border.color: isFocusedRow
                     ? root.theme.focusRing
-                    : (isCurrent ? root.theme.borderAccent : "transparent")
-                border.width: (isFocusedRow || isCurrent) ? 1 : 0
+                    : ((isCurrent || isContextTarget) ? root.theme.borderAccent : "transparent")
+                border.width: (isFocusedRow || isCurrent || isContextTarget) ? 1 : 0
 
                 Accessible.role: Accessible.Row
                 Accessible.name: qsTr("%1 by %2, album %3, %4, duration %5%6")
@@ -231,10 +311,19 @@ Item {
                     id: rowMouse
                     anchors.fill: parent
                     hoverEnabled: true
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: {
+                    onClicked: function(mouse) {
                         trackListView.currentIndex = rowItem.index
-                        root.playSortedAt(rowItem.index)
+                        if (mouse.button === Qt.RightButton) {
+                            root.openRowContextMenu(rowItem.index, modelData, rowMouse, mouse.x, mouse.y)
+                        } else {
+                            root.playSortedAt(rowItem.index)
+                        }
+                    }
+                    onPressAndHold: function(mouse) {
+                        trackListView.currentIndex = rowItem.index
+                        root.openRowContextMenu(rowItem.index, modelData, rowMouse, mouse.x, mouse.y)
                     }
                 }
 
@@ -340,44 +429,6 @@ Item {
                         font.family: "monospace"
                         horizontalAlignment: Text.AlignRight
                     }
-
-                    RowLayout {
-                        Layout.preferredWidth: 126
-                        spacing: 2
-
-                        ToolButton {
-                            text: qsTr("Next")
-                            implicitHeight: 26
-                            font.pixelSize: 11
-                            ToolTip.visible: hovered
-                            ToolTip.text: qsTr("Play Next")
-                            Accessible.role: Accessible.Button
-                            Accessible.name: qsTr("Play %1 next").arg(modelData.title)
-                            onClicked: player.playNext(modelData.id)
-                        }
-
-                        ToolButton {
-                            text: "+Q"
-                            implicitHeight: 26
-                            font.pixelSize: 11
-                            ToolTip.visible: hovered
-                            ToolTip.text: qsTr("Add to Up Next Queue")
-                            Accessible.role: Accessible.Button
-                            Accessible.name: qsTr("Add %1 to queue").arg(modelData.title)
-                            onClicked: player.addToQueue(modelData.id)
-                        }
-
-                        ToolButton {
-                            text: "+Pl"
-                            implicitHeight: 26
-                            font.pixelSize: 11
-                            ToolTip.visible: hovered
-                            ToolTip.text: qsTr("Add to Virtual Playlist")
-                            Accessible.role: Accessible.Button
-                            Accessible.name: qsTr("Add %1 to playlist").arg(modelData.title)
-                            onClicked: root.addToPlaylistRequested(modelData.id, modelData.title)
-                        }
-                    }
                 }
 
                 // COMPACT / MOBILE TOUCH-FRIENDLY ROW
@@ -437,21 +488,17 @@ Item {
                     }
 
                     ToolButton {
-                        text: "+Q"
+                        id: compactMenuBtn
+                        text: "⋯"
                         implicitWidth: 40
                         implicitHeight: 40
+                        font.pixelSize: 16
                         Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("Add %1 to queue").arg(modelData.title)
-                        onClicked: player.addToQueue(modelData.id)
-                    }
-
-                    ToolButton {
-                        text: "+Pl"
-                        implicitWidth: 40
-                        implicitHeight: 40
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("Add %1 to playlist").arg(modelData.title)
-                        onClicked: root.addToPlaylistRequested(modelData.id, modelData.title)
+                        Accessible.name: qsTr("More options for %1").arg(modelData.title)
+                        onClicked: {
+                            trackListView.currentIndex = rowItem.index
+                            root.openRowContextMenu(rowItem.index, modelData, compactMenuBtn, 0, compactMenuBtn.height)
+                        }
                     }
                 }
             }
