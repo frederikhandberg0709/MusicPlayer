@@ -58,6 +58,8 @@ ApplicationWindow {
     property string pendingExportPlaylistId: ""
     property string pendingAddTrackId: ""
     property string pendingAddTrackTitle: ""
+    property string pendingAddTrackArtist: ""
+    property string pendingAddTrackArtworkUrl: ""
 
     readonly property var speedOptions: [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
     readonly property var navItems: [
@@ -165,6 +167,15 @@ ApplicationWindow {
     function openAddTrackToPlaylistDialog(trackId, trackTitle) {
         pendingAddTrackId = trackId
         pendingAddTrackTitle = trackTitle
+        pendingAddTrackArtist = ""
+        pendingAddTrackArtworkUrl = ""
+        for (var i = 0; i < songsModel.length; i++) {
+            if (songsModel[i].id === trackId) {
+                pendingAddTrackArtist = songsModel[i].artist || ""
+                pendingAddTrackArtworkUrl = songsModel[i].artworkUrl || ""
+                break
+            }
+        }
         addToPlaylistDialog.open()
     }
 
@@ -579,85 +590,18 @@ ApplicationWindow {
         }
     }
 
-    // Reusable picker dialog to add any Library or Search song to a virtual playlist
-    Dialog {
+    // Reusable sheet to add any Library, Search or Queue song to a virtual playlist
+    AddToPlaylistDialog {
         id: addToPlaylistDialog
-        title: qsTr("Add to Virtual Playlist")
-        modal: true
-        anchors.centerIn: Overlay.overlay
-        standardButtons: Dialog.Close
-        width: Math.min(window.width - 32, 380)
-        height: Math.min(window.height - 96, 380)
-
-        onOpened: {
-            quickNewPlaylistField.text = ""
-        }
-
-        ColumnLayout {
-            anchors.fill: parent
-            spacing: 10
-
-            Label {
-                Layout.fillWidth: true
-                text: qsTr("Track: %1").arg(window.pendingAddTrackTitle)
-                color: theme.textAccent
-                font.pixelSize: 12
-                elide: Text.ElideRight
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 6
-
-                TextField {
-                    id: quickNewPlaylistField
-                    Layout.fillWidth: true
-                    placeholderText: qsTr("Or create new playlist...")
-                    Accessible.role: Accessible.EditableText
-                    Accessible.name: qsTr("New playlist name")
-                }
-
-                Button {
-                    text: qsTr("Create & Add")
-                    enabled: quickNewPlaylistField.text.trim().length > 0
-                    onClicked: {
-                        var newId = player.createPlaylist(quickNewPlaylistField.text.trim())
-                        if (newId && newId.length > 0) {
-                            player.addTrackToPlaylist(newId, window.pendingAddTrackId)
-                            window.refreshPlaylistsModel()
-                            addToPlaylistDialog.close()
-                        }
-                    }
-                }
-            }
-
-            ListView {
-                id: sidebarPlaylistsList
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                spacing: 4
-                model: window.playlistsModel
-                boundsBehavior: Flickable.StopAtBounds
-                Component.onCompleted: ScrollPhysics.installOverscrollFilter(sidebarPlaylistsList)
-                ScrollBar.vertical: OverlayScrollBar {
-                    policy: sidebarPlaylistsList.contentHeight + sidebarPlaylistsList.topMargin + sidebarPlaylistsList.bottomMargin > sidebarPlaylistsList.height + 0.5
-                        ? ScrollBar.AsNeeded
-                        : ScrollBar.AlwaysOff
-                }
-
-                delegate: ItemDelegate {
-                    required property var modelData
-                    width: ListView.view.width
-                    text: qsTr("%1 (%2 tracks)").arg(modelData.name).arg(modelData.trackCount)
-                    onClicked: {
-                        player.addTrackToPlaylist(modelData.id, window.pendingAddTrackId)
-                        window.refreshPlaylistsModel()
-                        addToPlaylistDialog.close()
-                    }
-                }
-            }
-        }
+        theme: theme
+        player: player
+        playlists: window.playlistsModel
+        backdropItem: window.background
+        contentSourceItem: window.contentItem
+        trackId: window.pendingAddTrackId
+        trackTitle: window.pendingAddTrackTitle
+        trackArtist: window.pendingAddTrackArtist
+        artworkUrl: window.pendingAddTrackArtworkUrl
     }
 
     // -------------------------------------------------------------------------

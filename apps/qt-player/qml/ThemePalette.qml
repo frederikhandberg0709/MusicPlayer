@@ -87,6 +87,10 @@ QtObject {
     readonly property color bgHover: isLight ? "#120F0A2A" : "#12FFFFFF"
     readonly property color bgPressed: isLight ? "#1F0F0A2A" : "#1FFFFFFF"
     readonly property color bgChip: isLight ? "#0F0F0A2A" : "#0FFFFFFF"
+    // Modal sheets: a frosted panel over a blurred, dimmed copy of the window
+    readonly property color bgModal: isLight ? "#EBFFFFFF" : (isOled ? "#F00A0A10" : "#E0181824")
+    readonly property color modalScrim: isLight ? "#2E17142B" : (isOled ? "#A6000000" : "#73050509")
+    readonly property color modalShadow: isLight ? "#4D2A2145" : "#B3000000"
     readonly property real backdropOpacity: isLight ? 0.30 : (isOled ? 0.16 : 0.42)
 
     // Borders & hairlines

@@ -345,6 +345,12 @@ mod ffi {
         #[cxx_name = "playlistTracksJson"]
         fn playlist_tracks_json(self: &PlayerController, playlist_id: &QString) -> QString;
 
+        /// `{ "<playlist id>": <times the track appears> }` for every playlist that already
+        /// holds the library track `track_id` (resolved the same way playback resolves it).
+        #[qinvokable]
+        #[cxx_name = "playlistTrackCountsJson"]
+        fn playlist_track_counts_json(self: &PlayerController, track_id: &QString) -> QString;
+
         #[qinvokable]
         #[cxx_name = "createPlaylist"]
         fn create_playlist(self: Pin<&mut PlayerController>, name: &QString) -> QString;
@@ -1507,6 +1513,30 @@ impl ffi::PlayerController {
             .collect();
 
         let json = serde_json::to_string(&dtos).unwrap_or_else(|_| "[]".to_string());
+        QString::from(json.as_str())
+    }
+
+    fn playlist_track_counts_json(&self, track_id: &QString) -> QString {
+        let Ok(track_uuid) = Uuid::parse_str(track_id.to_string().trim()) else {
+            return QString::from("{}");
+        };
+        let Some(svc) = self.library.as_ref() else {
+            return QString::from("{}");
+        };
+        let snap = svc.snapshot();
+        let mut counts = serde_json::Map::new();
+        for playlist in svc.playlists().iter() {
+            let count = playlist
+                .resolve_tracks(&snap.tracks)
+                .into_iter()
+                .flatten()
+                .filter(|entry| entry.track.id == track_uuid)
+                .count();
+            if count > 0 {
+                counts.insert(playlist.id.to_string(), serde_json::Value::from(count));
+            }
+        }
+        let json = serde_json::Value::Object(counts).to_string();
         QString::from(json.as_str())
     }
 

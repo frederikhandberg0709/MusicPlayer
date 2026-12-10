@@ -204,6 +204,14 @@ Canvas {
             line(ctx, 12, 5, 12, 19)
             line(ctx, 5, 12, 19, 12)
             break
+        case "check":
+            poly(ctx, [5, 12.5, 10, 17.5, 19, 7], false, false)
+            break
+        case "alert":
+            poly(ctx, [12, 3.5, 21.5, 20, 2.5, 20], true, false)
+            line(ctx, 12, 9.5, 12, 13.5)
+            circle(ctx, 12, 16.8, 1.1, true)
+            break
         case "sun":
             circle(ctx, 12, 12, 4, false)
             for (var r = 0; r < 8; r++) {
