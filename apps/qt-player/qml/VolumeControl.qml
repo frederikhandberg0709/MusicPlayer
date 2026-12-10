@@ -22,7 +22,8 @@ Row {
         anchors.verticalCenter: parent.verticalCenter
         theme: root.theme
         icon: root.shownValue <= 0.001 ? "mute" : (root.shownValue < 0.5 ? "volume-low" : "volume")
-        tooltip: root.shownValue <= 0.001 ? qsTr("Unmute (M)") : qsTr("Mute (M)")
+        tooltip: root.shownValue <= 0.001 ? qsTr("Unmute") : qsTr("Mute")
+        tooltipShortcut: "M"
         onClicked: root.muteToggled()
     }
 

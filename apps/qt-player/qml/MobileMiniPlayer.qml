@@ -260,8 +260,12 @@ Rectangle {
             Layout.preferredWidth: 40
             Layout.preferredHeight: 44
             text: "▲"
-            ToolTip.visible: hovered
-            ToolTip.text: qsTr("Open Full-Screen Player")
+            PillToolTip {
+                theme: root.theme
+                hovered: parent.hovered
+                pressed: parent.pressed
+                text: qsTr("Open Full-Screen Player")
+            }
             Accessible.role: Accessible.Button
             Accessible.name: qsTr("Open full-screen now playing view")
             onClicked: root.expandRequested()

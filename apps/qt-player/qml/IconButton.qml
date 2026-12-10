@@ -10,6 +10,8 @@ Item {
     required property var theme
     property string icon: ""
     property string tooltip: ""
+    // Optional key sequence shown as a chip in the tooltip, e.g. "S" or "Ctrl+Right".
+    property var tooltipShortcut: undefined
     property bool active: false
     property bool primary: false
     property int size: primary ? 46 : 34
@@ -128,7 +130,11 @@ Item {
         onClicked: root.clicked()
     }
 
-    ToolTip.visible: hovered && tooltip.length > 0
-    ToolTip.delay: 500
-    ToolTip.text: tooltip
+    PillToolTip {
+        theme: root.theme
+        hovered: root.hovered
+        pressed: root.pressed
+        text: root.tooltip
+        shortcut: root.tooltipShortcut
+    }
 }

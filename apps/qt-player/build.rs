@@ -54,11 +54,16 @@ fn main() {
             .qml_file("qml/SegmentedTabs.qml")
             .qml_file("qml/VolumeControl.qml")
             .qml_file("qml/AmbientBackdrop.qml")
-            .qml_file("qml/CrossfadeImage.qml"),
+            .qml_file("qml/CrossfadeImage.qml")
+            .qml_file("qml/PillToolTip.qml"),
     )
     .qt_module("Quick")
     .include_dir("src")
     .cpp_files(["src/scroll_physics.cpp"])
-    .files(["src/player_bridge.rs", "src/scroll_physics.rs"])
+    .files([
+        "src/player_bridge.rs",
+        "src/scroll_physics.rs",
+        "src/tooltip_controller.rs",
+    ])
     .build();
 }

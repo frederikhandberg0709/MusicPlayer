@@ -98,8 +98,13 @@ Rectangle {
                         text: "▼"
                         implicitWidth: 42
                         implicitHeight: 42
-                        ToolTip.visible: hovered
-                        ToolTip.text: qsTr("Minimize Player (Esc)")
+                        PillToolTip {
+                            theme: root.theme
+                            hovered: parent.hovered
+                            pressed: parent.pressed
+                            text: qsTr("Minimize Player")
+                            shortcut: "Escape"
+                        }
                         Accessible.role: Accessible.Button
                         Accessible.name: qsTr("Close full-screen player")
                         onClicked: root.closeRequested()
@@ -134,8 +139,12 @@ Rectangle {
                         text: root.theme.isLight ? "☀" : (root.theme.isOled ? "●" : "☾")
                         implicitWidth: 42
                         implicitHeight: 42
-                        ToolTip.visible: hovered
-                        ToolTip.text: qsTr("Theme: %1 (Click to switch)").arg(player.themeDisplayName)
+                        PillToolTip {
+                            theme: root.theme
+                            hovered: parent.hovered
+                            pressed: parent.pressed
+                            text: qsTr("Theme: %1 (Click to switch)").arg(player.themeDisplayName)
+                        }
                         Accessible.role: Accessible.Button
                         Accessible.name: qsTr("Switch theme, currently %1").arg(player.themeDisplayName)
                         onClicked: player.cycleThemeMode()
@@ -275,8 +284,12 @@ Rectangle {
                 implicitHeight: 44
                 text: player.shuffleMode === "Smart" ? "⇄★" : "⇄"
                 highlighted: player.shuffleMode !== "Off"
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Shuffle: %1").arg(player.shuffleMode)
+                PillToolTip {
+                    theme: root.theme
+                    hovered: parent.hovered
+                    pressed: parent.pressed
+                    text: qsTr("Shuffle: %1").arg(player.shuffleMode)
+                }
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("Shuffle mode, currently %1").arg(player.shuffleMode)
                 onClicked: player.cycleShuffleMode()
@@ -321,8 +334,12 @@ Rectangle {
                 implicitHeight: 44
                 text: player.repeatMode === "One" ? "↻1" : "↻"
                 highlighted: player.repeatMode !== "Off"
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Repeat: %1").arg(player.repeatMode)
+                PillToolTip {
+                    theme: root.theme
+                    hovered: parent.hovered
+                    pressed: parent.pressed
+                    text: qsTr("Repeat: %1").arg(player.repeatMode)
+                }
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("Repeat mode, currently %1").arg(player.repeatMode)
                 onClicked: player.cycleRepeatMode()

@@ -1697,7 +1697,8 @@ ApplicationWindow {
                             theme: theme
                             icon: "shuffle"
                             active: player.shuffleMode !== "Off"
-                            tooltip: qsTr("Shuffle: %1 (S)").arg(player.shuffleMode)
+                            tooltip: qsTr("Shuffle: %1").arg(player.shuffleMode)
+                            tooltipShortcut: "S"
                             onClicked: player.cycleShuffleMode()
                         }
 
@@ -1708,7 +1709,8 @@ ApplicationWindow {
                             iconSize: 18
                             icon: "previous"
                             enabled: player.canGoPrevious || player.hasTrack
-                            tooltip: qsTr("Previous track (Ctrl/Cmd+Left)")
+                            tooltip: qsTr("Previous track")
+                            tooltipShortcut: "Ctrl+Left"
                             onClicked: player.previousTrack()
                         }
 
@@ -1720,9 +1722,8 @@ ApplicationWindow {
                             iconSize: 20
                             icon: player.playing ? "pause" : "play"
                             enabled: player.hasTrack
-                            tooltip: player.playing
-                                     ? qsTr("Pause %1").arg(player.currentTitle)
-                                     : qsTr("Play %1").arg(player.currentTitle)
+                            tooltip: player.playing ? qsTr("Pause") : qsTr("Play")
+                            tooltipShortcut: "Space"
                             onClicked: player.togglePlayback()
                         }
 
@@ -1733,7 +1734,8 @@ ApplicationWindow {
                             iconSize: 18
                             icon: "next"
                             enabled: player.canGoNext
-                            tooltip: qsTr("Next track (Ctrl/Cmd+Right)")
+                            tooltip: qsTr("Next track")
+                            tooltipShortcut: "Ctrl+Right"
                             onClicked: player.nextTrack()
                         }
 
@@ -1742,7 +1744,8 @@ ApplicationWindow {
                             theme: theme
                             icon: player.repeatMode === "One" ? "repeat-one" : "repeat"
                             active: player.repeatMode !== "Off"
-                            tooltip: qsTr("Repeat: %1 (R)").arg(player.repeatMode)
+                            tooltip: qsTr("Repeat: %1").arg(player.repeatMode)
+                            tooltipShortcut: "R"
                             onClicked: player.cycleRepeatMode()
                         }
                     }
@@ -1768,7 +1771,8 @@ ApplicationWindow {
                             icon: "queue"
                             text: player.queueCount > 0 ? "" + player.queueCount : ""
                             active: window.showQueuePanel
-                            tooltip: qsTr("Playback queue (Q), %1 tracks queued").arg(player.queueCount)
+                            tooltip: qsTr("Playback queue, %1 tracks queued").arg(player.queueCount)
+                            tooltipShortcut: "Q"
                             onClicked: {
                                 window.showQueuePanel = !window.showQueuePanel
                                 if (window.showQueuePanel) {

@@ -490,8 +490,12 @@ Item {
                                 text: root.formatDb(preampSlider.pressed ? preampSlider.value : (root.eqState.preampDb || 0.0)) + " dB"
                                 font.pixelSize: 11
                                 font.family: "monospace"
-                                ToolTip.visible: hovered
-                                ToolTip.text: qsTr("Click to reset preamp to 0.0 dB")
+                                PillToolTip {
+                                    theme: root.theme
+                                    hovered: parent.hovered
+                                    pressed: parent.pressed
+                                    text: qsTr("Click to reset preamp to 0.0 dB")
+                                }
                                 Accessible.role: Accessible.Button
                                 Accessible.name: qsTr("Reset preamp gain to 0 dB")
                                 onClicked: player.setEqPreamp(0.0)
@@ -569,8 +573,12 @@ Item {
                                     text: root.formatDb(bandSlider.pressed ? bandSlider.value : bandCol.currentGain)
                                     font.pixelSize: 11
                                     font.family: "monospace"
-                                    ToolTip.visible: hovered
-                                    ToolTip.text: qsTr("Click to reset %1 Hz to 0.0 dB").arg(root.bandLabels[bandCol.index])
+                                    PillToolTip {
+                                        theme: root.theme
+                                        hovered: parent.hovered
+                                        pressed: parent.pressed
+                                        text: qsTr("Click to reset %1 Hz to 0.0 dB").arg(root.bandLabels[bandCol.index])
+                                    }
                                     Accessible.role: Accessible.Button
                                     Accessible.name: qsTr("Reset %1 Hz band to 0 dB").arg(root.bandLabels[bandCol.index])
                                     onClicked: player.setEqBandGain(bandCol.index, 0.0)

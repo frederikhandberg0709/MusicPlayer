@@ -1,6 +1,7 @@
 mod platform;
 mod player_bridge;
 mod scroll_physics;
+mod tooltip_controller;
 
 use std::{
     process::ExitCode,
