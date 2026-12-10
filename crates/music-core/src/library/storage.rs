@@ -12,7 +12,7 @@ use crate::eq::EqProfile;
 use crate::library::metadata::ArtworkCache;
 use crate::library::LibraryError;
 use crate::playlist::Playlist;
-use crate::queue::ShuffleMode;
+use crate::queue::{RepeatMode, ShuffleMode};
 use crate::track::{AudioFormat, Track};
 
 /// Filesystem locations for SQLite library database, JSON state, and cached artwork.
@@ -63,6 +63,7 @@ pub struct AppSettings {
     pub playback_speed: f64,
     pub active_eq_preset: String,
     pub shuffle_mode: ShuffleMode,
+    pub repeat_mode: RepeatMode,
     pub custom_eq_profiles: Vec<EqProfile>,
 }
 
@@ -74,6 +75,7 @@ impl Default for AppSettings {
             playback_speed: 1.0,
             active_eq_preset: "Flat".to_string(),
             shuffle_mode: ShuffleMode::Off,
+            repeat_mode: RepeatMode::Off,
             custom_eq_profiles: Vec::new(),
         }
     }

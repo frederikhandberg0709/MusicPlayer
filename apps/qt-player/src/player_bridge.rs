@@ -1,16 +1,23 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::{QList, QString, QVariant};
 use music_core::{
-    AppSettings, AudioEngine, EqProfile, LibraryService, PlaybackState, ShuffleMode, StoragePaths,
-    TrackAudioInfo,
+    AppSettings, AudioEngine, EqProfile, IndexedTrack, LibraryService, PlaybackQueue,
+    PlaybackState, Playlist, RepeatMode, SearchFilter, SearchIndex, ShuffleMode, StoragePaths,
+    Track, TrackAudioInfo,
 };
 use serde::Serialize;
+use uuid::Uuid;
 
 static INITIAL_FILE_ARG: OnceLock<String> = OnceLock::new();
+
+const SEARCH_MAX_SONGS_PAYLOAD: usize = 250;
+const QUEUE_UPCOMING_PREVIEW_LIMIT: usize = 30;
 
 pub fn set_initial_file_arg(path: String) {
     let _ = INITIAL_FILE_ARG.set(path);
@@ -25,10 +32,33 @@ struct SongDto {
     album: String,
     duration_secs: u64,
     format: String,
+    lossless: bool,
     absolute_path: String,
     artwork_url: String,
     track_number: Option<u32>,
     year: Option<u32>,
+}
+
+impl SongDto {
+    fn from_indexed(entry: &IndexedTrack) -> Self {
+        Self {
+            id: entry.track.id.to_string(),
+            title: entry.track.title.clone(),
+            artist: entry.track.artist.clone(),
+            album: entry.track.album.clone(),
+            duration_secs: entry.track.duration_secs,
+            format: format!("{:?}", entry.track.format).to_uppercase(),
+            lossless: entry.track.format.is_lossless(),
+            absolute_path: entry.absolute_path.to_string_lossy().into_owned(),
+            artwork_url: entry
+                .artwork_path
+                .as_deref()
+                .map(path_to_file_url)
+                .unwrap_or_default(),
+            track_number: entry.track.track_number,
+            year: entry.track.year,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -52,6 +82,52 @@ struct ArtistDto {
     artwork_url: String,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlaylistSummaryDto {
+    id: String,
+    name: String,
+    track_count: usize,
+    total_duration_secs: u64,
+    missing_count: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlaylistTrackDto {
+    index: usize,
+    id: String,
+    title: String,
+    artist: String,
+    album: String,
+    duration_secs: u64,
+    format: String,
+    lossless: bool,
+    absolute_path: String,
+    relative_path: String,
+    artwork_url: String,
+    missing: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct QueueStateDto {
+    current: Option<SongDto>,
+    up_next: Vec<SongDto>,
+    upcoming: Vec<SongDto>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SearchResponseDto {
+    elapsed_ms: f64,
+    total_songs: usize,
+    songs: Vec<SongDto>,
+    playlists: Vec<PlaylistSummaryDto>,
+    artists: Vec<ArtistDto>,
+    albums: Vec<AlbumDto>,
+}
+
 #[cxx_qt::bridge]
 mod ffi {
     unsafe extern "C++" {
@@ -67,6 +143,7 @@ mod ffi {
         #[qproperty(bool, playing)]
         #[qproperty(QString, playback_state, cxx_name = "playbackState")]
         #[qproperty(bool, has_track, cxx_name = "hasTrack")]
+        #[qproperty(QString, current_track_id, cxx_name = "currentTrackId")]
         #[qproperty(QString, current_title, cxx_name = "currentTitle")]
         #[qproperty(QString, current_artist, cxx_name = "currentArtist")]
         #[qproperty(QString, current_album, cxx_name = "currentAlbum")]
@@ -81,6 +158,12 @@ mod ffi {
         #[qproperty(f64, playback_speed, cxx_name = "playbackSpeed")]
         #[qproperty(QString, active_eq_preset, cxx_name = "activeEqPreset")]
         #[qproperty(QString, shuffle_mode, cxx_name = "shuffleMode")]
+        #[qproperty(QString, repeat_mode, cxx_name = "repeatMode")]
+        #[qproperty(bool, can_go_previous, cxx_name = "canGoPrevious")]
+        #[qproperty(bool, can_go_next, cxx_name = "canGoNext")]
+        #[qproperty(i32, queue_count, cxx_name = "queueCount")]
+        #[qproperty(i32, queue_revision, cxx_name = "queueRevision")]
+        #[qproperty(i32, playlists_revision, cxx_name = "playlistsRevision")]
         #[qproperty(QString, error_message, cxx_name = "errorMessage")]
         #[qproperty(bool, library_scanning, cxx_name = "libraryScanning")]
         #[qproperty(i32, library_track_count, cxx_name = "libraryTrackCount")]
@@ -98,6 +181,23 @@ mod ffi {
         fn play_library_track(self: Pin<&mut PlayerController>, absolute_path: &QString) -> bool;
 
         #[qinvokable]
+        #[cxx_name = "playTrackList"]
+        fn play_track_list(
+            self: Pin<&mut PlayerController>,
+            track_ids_json: &QString,
+            start_index: i32,
+        ) -> bool;
+
+        #[qinvokable]
+        #[cxx_name = "playPlaylist"]
+        fn play_playlist(
+            self: Pin<&mut PlayerController>,
+            playlist_id: &QString,
+            start_index: i32,
+            shuffled: bool,
+        ) -> bool;
+
+        #[qinvokable]
         #[cxx_name = "play"]
         fn play(self: Pin<&mut PlayerController>);
 
@@ -112,6 +212,14 @@ mod ffi {
         #[qinvokable]
         #[cxx_name = "togglePlayback"]
         fn toggle_playback(self: Pin<&mut PlayerController>);
+
+        #[qinvokable]
+        #[cxx_name = "nextTrack"]
+        fn next_track(self: Pin<&mut PlayerController>) -> bool;
+
+        #[qinvokable]
+        #[cxx_name = "previousTrack"]
+        fn previous_track(self: Pin<&mut PlayerController>) -> bool;
 
         #[qinvokable]
         #[cxx_name = "seekTo"]
@@ -169,6 +277,121 @@ mod ffi {
         #[cxx_name = "libraryArtistsJson"]
         fn library_artists_json(self: &PlayerController) -> QString;
 
+        // Playlists (virtual references + M3U/M3U8 import/export)
+        #[qinvokable]
+        #[cxx_name = "playlistsJson"]
+        fn playlists_json(self: &PlayerController) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "playlistTracksJson"]
+        fn playlist_tracks_json(self: &PlayerController, playlist_id: &QString) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "createPlaylist"]
+        fn create_playlist(self: Pin<&mut PlayerController>, name: &QString) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "renamePlaylist"]
+        fn rename_playlist(
+            self: Pin<&mut PlayerController>,
+            playlist_id: &QString,
+            new_name: &QString,
+        ) -> bool;
+
+        #[qinvokable]
+        #[cxx_name = "deletePlaylist"]
+        fn delete_playlist(self: Pin<&mut PlayerController>, playlist_id: &QString) -> bool;
+
+        #[qinvokable]
+        #[cxx_name = "addTrackToPlaylist"]
+        fn add_track_to_playlist(
+            self: Pin<&mut PlayerController>,
+            playlist_id: &QString,
+            track_id: &QString,
+        ) -> bool;
+
+        #[qinvokable]
+        #[cxx_name = "removeTrackFromPlaylist"]
+        fn remove_track_from_playlist(
+            self: Pin<&mut PlayerController>,
+            playlist_id: &QString,
+            index: i32,
+        ) -> bool;
+
+        #[qinvokable]
+        #[cxx_name = "reorderPlaylistTrack"]
+        fn reorder_playlist_track(
+            self: Pin<&mut PlayerController>,
+            playlist_id: &QString,
+            from_index: i32,
+            to_index: i32,
+        ) -> bool;
+
+        #[qinvokable]
+        #[cxx_name = "importPlaylistM3u"]
+        fn import_playlist_m3u(self: Pin<&mut PlayerController>, path_or_url: &QString) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "exportPlaylistM3u"]
+        fn export_playlist_m3u(
+            self: Pin<&mut PlayerController>,
+            playlist_id: &QString,
+            dest_path_or_url: &QString,
+        ) -> bool;
+
+        // Interactive Up Next queue & repeat/shuffle
+        #[qinvokable]
+        #[cxx_name = "playNext"]
+        fn play_next(self: Pin<&mut PlayerController>, track_id: &QString) -> bool;
+
+        #[qinvokable]
+        #[cxx_name = "addToQueue"]
+        fn add_to_queue(self: Pin<&mut PlayerController>, track_id: &QString) -> bool;
+
+        #[qinvokable]
+        #[cxx_name = "removeFromQueue"]
+        fn remove_from_queue(self: Pin<&mut PlayerController>, index: i32) -> bool;
+
+        #[qinvokable]
+        #[cxx_name = "reorderQueue"]
+        fn reorder_queue(
+            self: Pin<&mut PlayerController>,
+            from_index: i32,
+            to_index: i32,
+        ) -> bool;
+
+        #[qinvokable]
+        #[cxx_name = "clearQueue"]
+        fn clear_queue(self: Pin<&mut PlayerController>);
+
+        #[qinvokable]
+        #[cxx_name = "playQueueIndex"]
+        fn play_queue_index(self: Pin<&mut PlayerController>, index: i32) -> bool;
+
+        #[qinvokable]
+        #[cxx_name = "queueStateJson"]
+        fn queue_state_json(self: Pin<&mut PlayerController>) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "cycleShuffleMode"]
+        fn cycle_shuffle_mode(self: Pin<&mut PlayerController>);
+
+        #[qinvokable]
+        #[cxx_name = "cycleRepeatMode"]
+        fn cycle_repeat_mode(self: Pin<&mut PlayerController>);
+
+        // Instant Search
+        #[qinvokable]
+        #[cxx_name = "searchLibraryJson"]
+        fn search_library_json(
+            self: &PlayerController,
+            query: &QString,
+            lossless_only: bool,
+            min_duration_secs: i32,
+            max_duration_secs: i32,
+        ) -> QString;
+
+        // EQ
         #[qinvokable]
         #[cxx_name = "eqPresetNames"]
         fn eq_preset_names(self: &PlayerController) -> QVariant;
@@ -176,10 +399,6 @@ mod ffi {
         #[qinvokable]
         #[cxx_name = "selectEqPreset"]
         fn select_eq_preset(self: Pin<&mut PlayerController>, name: &QString);
-
-        #[qinvokable]
-        #[cxx_name = "cycleShuffleMode"]
-        fn cycle_shuffle_mode(self: Pin<&mut PlayerController>);
     }
 }
 
@@ -187,6 +406,7 @@ pub struct PlayerControllerRust {
     playing: bool,
     playback_state: QString,
     has_track: bool,
+    current_track_id: QString,
     current_title: QString,
     current_artist: QString,
     current_album: QString,
@@ -201,6 +421,12 @@ pub struct PlayerControllerRust {
     playback_speed: f64,
     active_eq_preset: QString,
     shuffle_mode: QString,
+    repeat_mode: QString,
+    can_go_previous: bool,
+    can_go_next: bool,
+    queue_count: i32,
+    queue_revision: i32,
+    playlists_revision: i32,
     error_message: QString,
     library_scanning: bool,
     library_track_count: i32,
@@ -208,10 +434,13 @@ pub struct PlayerControllerRust {
     library_artist_count: i32,
     library_revision: i32,
     eq_presets: Vec<EqProfile>,
-    shuffle: ShuffleMode,
+    queue: PlaybackQueue,
+    search_index: Mutex<SearchIndex>,
     engine: Option<AudioEngine>,
     library: Option<LibraryService>,
     last_library_revision: u64,
+    last_playlists_revision: u64,
+    eof_handled: bool,
 }
 
 impl Default for PlayerControllerRust {
@@ -265,6 +494,11 @@ impl PlayerControllerRust {
             default_eq
         };
         let shuffle = restored.shuffle_mode;
+        let repeat = restored.repeat_mode;
+
+        let mut queue = PlaybackQueue::new();
+        queue.set_shuffle(shuffle);
+        queue.set_repeat(repeat);
 
         let engine = match AudioEngine::new() {
             Ok(eng) => {
@@ -278,19 +512,23 @@ impl PlayerControllerRust {
             }
         };
 
-        let (scanning, track_count, album_count, artist_count, rev) = library
-            .as_ref()
-            .map(|svc| {
-                let snap = svc.snapshot();
-                (
-                    snap.scanning,
-                    snap.tracks.len() as i32,
-                    snap.albums.len() as i32,
-                    snap.artists.len() as i32,
-                    snap.revision,
-                )
-            })
-            .unwrap_or((false, 0, 0, 0, 0));
+        let (scanning, track_count, album_count, artist_count, rev, pl_rev, initial_index) =
+            library
+                .as_ref()
+                .map(|svc| {
+                    let snap = svc.snapshot();
+                    let idx = SearchIndex::build(snap.revision, &snap.tracks);
+                    (
+                        snap.scanning,
+                        snap.tracks.len() as i32,
+                        snap.albums.len() as i32,
+                        snap.artists.len() as i32,
+                        snap.revision,
+                        svc.playlists_revision(),
+                        idx,
+                    )
+                })
+                .unwrap_or_else(|| (false, 0, 0, 0, 0, 0, SearchIndex::default()));
 
         let startup_error = errors.join(" | ");
 
@@ -298,6 +536,7 @@ impl PlayerControllerRust {
             playing: false,
             playback_state: QString::from(PlaybackState::Stopped.as_str()),
             has_track: false,
+            current_track_id: QString::from(""),
             current_title: QString::from("No Track Selected"),
             current_artist: QString::from("Add a music folder or open a file to begin"),
             current_album: QString::from(""),
@@ -312,6 +551,12 @@ impl PlayerControllerRust {
             playback_speed: initial_speed,
             active_eq_preset: QString::from(active_eq_name.as_str()),
             shuffle_mode: QString::from(shuffle_label(shuffle)),
+            repeat_mode: QString::from(repeat_label(repeat)),
+            can_go_previous: false,
+            can_go_next: false,
+            queue_count: 0,
+            queue_revision: 1,
+            playlists_revision: pl_rev as i32,
             error_message: QString::from(startup_error.as_str()),
             library_scanning: scanning,
             library_track_count: track_count,
@@ -319,10 +564,13 @@ impl PlayerControllerRust {
             library_artist_count: artist_count,
             library_revision: rev as i32,
             eq_presets,
-            shuffle,
+            queue,
+            search_index: Mutex::new(initial_index),
             engine,
             library,
             last_library_revision: rev,
+            last_playlists_revision: pl_rev,
+            eof_handled: false,
         }
     }
 }
@@ -353,43 +601,151 @@ impl ffi::PlayerController {
             return false;
         }
 
-        let load_and_play = match self.engine.as_ref() {
-            Some(engine) => match engine.load_file(&path) {
-                Ok(info) => match engine.play() {
-                    Ok(()) => Ok(info),
-                    Err(err) => Err(err.to_string()),
-                },
-                Err(err) => Err(err.to_string()),
-            },
-            None => Err("Audio output engine is not initialized.".to_string()),
-        };
+        let matched_id = self.library.as_ref().and_then(|svc| {
+            let snap = svc.snapshot();
+            let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            snap.tracks
+                .iter()
+                .find(|t| t.absolute_path == path || t.absolute_path == canonical)
+                .map(|t| t.track.id)
+        });
 
-        match load_and_play {
-            Ok(info) => {
-                let artwork_url = self
-                    .library
-                    .as_ref()
-                    .and_then(|svc| svc.artwork_for_file(&path))
-                    .map(|p| path_to_file_url(&p))
-                    .unwrap_or_default();
-                self.as_mut().apply_track_info(&path, &info, &artwork_url);
-                self.as_mut().set_error_message(QString::from(""));
-                self.as_mut().sync_state();
-                true
+        let ok = self.as_mut().load_and_play_path(&path, matched_id);
+        if ok {
+            if let Some(id) = matched_id {
+                self.as_mut().rust_mut().queue.set_current_track(id);
             }
-            Err(msg) => {
-                self.as_mut().set_error_message(QString::from(msg.as_str()));
-                self.as_mut().sync_state();
-                false
-            }
+            self.as_mut().notify_queue_changed();
         }
+        ok
     }
 
-    fn play_library_track(self: Pin<&mut Self>, absolute_path: &QString) -> bool {
+    fn play_library_track(mut self: Pin<&mut Self>, absolute_path: &QString) -> bool {
+        let path = normalize_local_path(&absolute_path.to_string());
+        let Some(tracks) = self.library.as_ref().map(|svc| svc.snapshot().tracks) else {
+            return self.open_file(absolute_path);
+        };
+        let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if let Some(idx) = tracks
+            .iter()
+            .position(|t| t.absolute_path == path || t.absolute_path == canonical)
+        {
+            let ids: Vec<Uuid> = tracks.iter().map(|t| t.track.id).collect();
+            let target = &tracks[idx];
+            self.as_mut()
+                .rust_mut()
+                .queue
+                .set_source_tracks_at(ids, idx);
+            let ok = self
+                .as_mut()
+                .load_and_play_path(&target.absolute_path, Some(target.track.id));
+            self.as_mut().notify_queue_changed();
+            return ok;
+        }
         self.open_file(absolute_path)
     }
 
+    fn play_track_list(
+        mut self: Pin<&mut Self>,
+        track_ids_json: &QString,
+        start_index: i32,
+    ) -> bool {
+        let Ok(raw_ids) = serde_json::from_str::<Vec<String>>(&track_ids_json.to_string()) else {
+            return false;
+        };
+        let ids: Vec<Uuid> = raw_ids
+            .iter()
+            .filter_map(|s| Uuid::parse_str(s).ok())
+            .collect();
+        if ids.is_empty() {
+            return false;
+        }
+        let start = if start_index < 0 {
+            0
+        } else {
+            (start_index as usize).min(ids.len() - 1)
+        };
+        self.as_mut()
+            .rust_mut()
+            .queue
+            .set_source_tracks_at(ids, start);
+        let current_id = self.queue.current();
+        let ok = match current_id {
+            Some(id) => self.as_mut().play_track_by_id(id),
+            None => false,
+        };
+        self.as_mut().notify_queue_changed();
+        ok
+    }
+
+    fn play_playlist(
+        mut self: Pin<&mut Self>,
+        playlist_id: &QString,
+        start_index: i32,
+        shuffled: bool,
+    ) -> bool {
+        let Ok(pl_uuid) = Uuid::parse_str(playlist_id.to_string().trim()) else {
+            return false;
+        };
+        let Some(svc) = self.library.as_ref() else {
+            return false;
+        };
+        let playlists = svc.playlists();
+        let Some(playlist) = playlists.iter().find(|p| p.id == pl_uuid) else {
+            return false;
+        };
+        let snap = svc.snapshot();
+        let resolved = playlist.resolve_tracks(&snap.tracks);
+
+        // Map original playlist index to compacted resolved-track index.
+        let mut resolved_ids = Vec::new();
+        let mut mapped_start = 0usize;
+        let requested_idx = start_index.max(0) as usize;
+        for (orig_idx, maybe_track) in resolved.into_iter().enumerate() {
+            if let Some(entry) = maybe_track {
+                if orig_idx == requested_idx {
+                    mapped_start = resolved_ids.len();
+                }
+                resolved_ids.push(entry.track.id);
+            }
+        }
+        if resolved_ids.is_empty() {
+            self.as_mut().set_error_message(QString::from(
+                "This playlist has no playable tracks in the library.",
+            ));
+            return false;
+        }
+
+        if shuffled && self.queue.shuffle() == ShuffleMode::Off {
+            self.as_mut().rust_mut().queue.set_shuffle(ShuffleMode::Smart);
+            self.as_mut()
+                .set_shuffle_mode(QString::from(shuffle_label(ShuffleMode::Smart)));
+            self.persist_current_settings();
+        }
+
+        self.as_mut()
+            .rust_mut()
+            .queue
+            .set_source_tracks_at(resolved_ids, mapped_start);
+
+        let domain_tracks: Vec<Track> = snap.tracks.into_iter().map(|t| t.track).collect();
+        let target_id = if shuffled && start_index < 0 {
+            self.as_mut().rust_mut().queue.skip_next(&domain_tracks)
+                .or_else(|| self.queue.current())
+        } else {
+            self.queue.current()
+        };
+
+        let ok = match target_id {
+            Some(id) => self.as_mut().play_track_by_id(id),
+            None => false,
+        };
+        self.as_mut().notify_queue_changed();
+        ok
+    }
+
     fn play(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().eof_handled = false;
         let result = match self.engine.as_ref() {
             Some(engine) => engine.play().map_err(|e| e.to_string()),
             None => Err("Audio output engine is not initialized.".to_string()),
@@ -413,6 +769,7 @@ impl ffi::PlayerController {
     }
 
     fn stop(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().eof_handled = false;
         if let Some(engine) = self.engine.as_ref() {
             if let Err(err) = engine.stop() {
                 let msg = err.to_string();
@@ -426,6 +783,7 @@ impl ffi::PlayerController {
         if !*self.has_track() {
             return;
         }
+        self.as_mut().rust_mut().eof_handled = false;
         let result = match self.engine.as_ref() {
             Some(engine) => engine
                 .toggle_play_pause()
@@ -441,10 +799,48 @@ impl ffi::PlayerController {
         self.as_mut().sync_state();
     }
 
+    fn next_track(mut self: Pin<&mut Self>) -> bool {
+        let domain_tracks = self.domain_tracks();
+        let next_id = self.as_mut().rust_mut().queue.skip_next(&domain_tracks);
+        let ok = match next_id {
+            Some(id) => self.as_mut().play_track_by_id(id),
+            None => {
+                self.as_mut().stop();
+                false
+            }
+        };
+        self.as_mut().notify_queue_changed();
+        ok
+    }
+
+    fn previous_track(mut self: Pin<&mut Self>) -> bool {
+        // Standard player UX: if more than 3 seconds into the track, restart from 0:00.
+        if *self.has_track() && *self.position_secs() > 3.0 {
+            self.as_mut().seek_to(0.0);
+            return true;
+        }
+
+        let prev_id = self.as_mut().rust_mut().queue.previous();
+        let ok = match prev_id {
+            Some(id) => self.as_mut().play_track_by_id(id),
+            None => {
+                if *self.has_track() {
+                    self.as_mut().seek_to(0.0);
+                    true
+                } else {
+                    false
+                }
+            }
+        };
+        self.as_mut().notify_queue_changed();
+        ok
+    }
+
     fn seek_to(mut self: Pin<&mut Self>, position_secs: f64) {
         if !*self.has_track() {
             return;
         }
+        self.as_mut().rust_mut().eof_handled = false;
         let result = match self.engine.as_ref() {
             Some(engine) => engine.seek(position_secs).map_err(|e| e.to_string()),
             None => Err("Audio output engine is not initialized.".to_string()),
@@ -495,6 +891,8 @@ impl ffi::PlayerController {
     }
 
     fn sync_state(mut self: Pin<&mut Self>) {
+        let mut should_auto_advance = false;
+
         if let Some(snapshot) = self.engine.as_ref().map(|e| e.snapshot()) {
             let is_playing = snapshot.state == PlaybackState::Playing;
             if *self.playing() != is_playing {
@@ -519,20 +917,32 @@ impl ffi::PlayerController {
                     self.as_mut().set_error_message(QString::from(err.as_str()));
                 }
             }
+
+            if snapshot.eof_reached && !self.eof_handled {
+                should_auto_advance = true;
+            }
         }
 
-        // Poll library worker atomics lock-free; only fetch snapshot when revision changes.
+        if should_auto_advance {
+            self.as_mut().rust_mut().eof_handled = true;
+            self.as_mut().handle_track_finished();
+        }
+
+        // Poll library worker atomics lock-free; only fetch snapshots when revisions change.
         let lib_poll = self
             .library
             .as_ref()
-            .map(|svc| (svc.is_scanning(), svc.revision()));
-        if let Some((scanning, rev)) = lib_poll {
+            .map(|svc| (svc.is_scanning(), svc.revision(), svc.playlists_revision()));
+        if let Some((scanning, rev, pl_rev)) = lib_poll {
             if *self.library_scanning() != scanning {
                 self.as_mut().set_library_scanning(scanning);
             }
             if rev != self.last_library_revision {
                 let maybe_snap = self.library.as_ref().map(|svc| svc.snapshot());
                 if let Some(snap) = maybe_snap {
+                    if let Ok(mut idx) = self.search_index.lock() {
+                        *idx = SearchIndex::build(snap.revision, &snap.tracks);
+                    }
                     self.as_mut().rust_mut().last_library_revision = snap.revision;
                     self.as_mut().set_library_track_count(snap.tracks.len() as i32);
                     self.as_mut().set_library_album_count(snap.albums.len() as i32);
@@ -544,7 +954,30 @@ impl ffi::PlayerController {
                     }
                 }
             }
+            if pl_rev != self.last_playlists_revision {
+                self.as_mut().rust_mut().last_playlists_revision = pl_rev;
+                self.as_mut().set_playlists_revision(pl_rev as i32);
+            }
         }
+    }
+
+    fn handle_track_finished(mut self: Pin<&mut Self>) {
+        if self.queue.repeat() == RepeatMode::One && *self.has_track() {
+            self.as_mut().rust_mut().eof_handled = false;
+            if let Some(engine) = self.engine.as_ref() {
+                let _ = engine.seek(0.0);
+                let _ = engine.play();
+            }
+            self.as_mut().set_position_secs(0.0);
+            return;
+        }
+
+        let domain_tracks = self.domain_tracks();
+        let next_id = self.as_mut().rust_mut().queue.advance(&domain_tracks);
+        if let Some(id) = next_id {
+            let _ = self.as_mut().play_track_by_id(id);
+        }
+        self.as_mut().notify_queue_changed();
     }
 
     fn clear_error(mut self: Pin<&mut Self>) {
@@ -630,7 +1063,7 @@ impl ffi::PlayerController {
             .map(|svc| {
                 svc.snapshot()
                     .tracks
-                    .into_iter()
+                    .iter()
                     .filter(|entry| {
                         let artist_ok = artist_q.is_empty()
                             || entry.track.artist.trim().to_lowercase() == artist_q
@@ -639,22 +1072,7 @@ impl ffi::PlayerController {
                             || entry.track.album.trim().to_lowercase() == album_q;
                         artist_ok && album_ok
                     })
-                    .map(|entry| SongDto {
-                        id: entry.track.id.to_string(),
-                        title: entry.track.title,
-                        artist: entry.track.artist,
-                        album: entry.track.album,
-                        duration_secs: entry.track.duration_secs,
-                        format: format!("{:?}", entry.track.format).to_uppercase(),
-                        absolute_path: entry.absolute_path.to_string_lossy().into_owned(),
-                        artwork_url: entry
-                            .artwork_path
-                            .as_deref()
-                            .map(path_to_file_url)
-                            .unwrap_or_default(),
-                        track_number: entry.track.track_number,
-                        year: entry.track.year,
-                    })
+                    .map(SongDto::from_indexed)
                     .collect()
             })
             .unwrap_or_default();
@@ -720,6 +1138,626 @@ impl ffi::PlayerController {
         QString::from(json.as_str())
     }
 
+    // -------------------------------------------------------------------------
+    // Virtual Playlists + M3U/M3U8 Import & Export
+    // -------------------------------------------------------------------------
+
+    fn playlists_json(&self) -> QString {
+        let Some(svc) = self.library.as_ref() else {
+            return QString::from("[]");
+        };
+        let snap = svc.snapshot();
+        let playlists = svc.playlists();
+        let summaries: Vec<PlaylistSummaryDto> = playlists
+            .iter()
+            .map(|pl| summarize_playlist_dto(pl, &snap.tracks))
+            .collect();
+        let json = serde_json::to_string(&summaries).unwrap_or_else(|_| "[]".to_string());
+        QString::from(json.as_str())
+    }
+
+    fn playlist_tracks_json(&self, playlist_id: &QString) -> QString {
+        let Ok(pl_uuid) = Uuid::parse_str(playlist_id.to_string().trim()) else {
+            return QString::from("[]");
+        };
+        let Some(svc) = self.library.as_ref() else {
+            return QString::from("[]");
+        };
+        let playlists = svc.playlists();
+        let Some(playlist) = playlists.iter().find(|p| p.id == pl_uuid) else {
+            return QString::from("[]");
+        };
+        let snap = svc.snapshot();
+        let resolved = playlist.resolve_tracks(&snap.tracks);
+
+        let dtos: Vec<PlaylistTrackDto> = playlist
+            .tracks
+            .iter()
+            .zip(resolved.into_iter())
+            .enumerate()
+            .map(|(index, (track_ref, maybe_indexed))| match maybe_indexed {
+                Some(entry) => PlaylistTrackDto {
+                    index,
+                    id: entry.track.id.to_string(),
+                    title: entry.track.title.clone(),
+                    artist: entry.track.artist.clone(),
+                    album: entry.track.album.clone(),
+                    duration_secs: entry.track.duration_secs,
+                    format: format!("{:?}", entry.track.format).to_uppercase(),
+                    lossless: entry.track.format.is_lossless(),
+                    absolute_path: entry.absolute_path.to_string_lossy().into_owned(),
+                    relative_path: track_ref.relative_path.clone(),
+                    artwork_url: entry
+                        .artwork_path
+                        .as_deref()
+                        .map(path_to_file_url)
+                        .unwrap_or_default(),
+                    missing: false,
+                },
+                None => PlaylistTrackDto {
+                    index,
+                    id: String::new(),
+                    title: if track_ref.fingerprint.normalized_title.is_empty() {
+                        track_ref.relative_path.clone()
+                    } else {
+                        track_ref.fingerprint.normalized_title.clone()
+                    },
+                    artist: if track_ref.fingerprint.normalized_artist.is_empty() {
+                        "Missing Track".to_string()
+                    } else {
+                        track_ref.fingerprint.normalized_artist.clone()
+                    },
+                    album: String::new(),
+                    duration_secs: track_ref.fingerprint.duration_secs,
+                    format: "MISSING".to_string(),
+                    lossless: false,
+                    absolute_path: String::new(),
+                    relative_path: track_ref.relative_path.clone(),
+                    artwork_url: String::new(),
+                    missing: true,
+                },
+            })
+            .collect();
+
+        let json = serde_json::to_string(&dtos).unwrap_or_else(|_| "[]".to_string());
+        QString::from(json.as_str())
+    }
+
+    fn create_playlist(mut self: Pin<&mut Self>, name: &QString) -> QString {
+        let Some(svc) = self.library.as_ref() else {
+            self.as_mut()
+                .set_error_message(QString::from("Library service is not initialized."));
+            return QString::from("");
+        };
+        match svc.create_playlist(name.to_string()) {
+            Ok(pl) => {
+                let id_str = pl.id.to_string();
+                self.as_mut().sync_playlists_revision();
+                self.as_mut().set_error_message(QString::from(""));
+                QString::from(id_str.as_str())
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.as_mut().set_error_message(QString::from(msg.as_str()));
+                QString::from("")
+            }
+        }
+    }
+
+    fn rename_playlist(
+        mut self: Pin<&mut Self>,
+        playlist_id: &QString,
+        new_name: &QString,
+    ) -> bool {
+        let Ok(pl_uuid) = Uuid::parse_str(playlist_id.to_string().trim()) else {
+            return false;
+        };
+        let Some(svc) = self.library.as_ref() else {
+            return false;
+        };
+        match svc.rename_playlist(pl_uuid, new_name.to_string()) {
+            Ok(changed) => {
+                if changed {
+                    self.as_mut().sync_playlists_revision();
+                }
+                changed
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.as_mut().set_error_message(QString::from(msg.as_str()));
+                false
+            }
+        }
+    }
+
+    fn delete_playlist(mut self: Pin<&mut Self>, playlist_id: &QString) -> bool {
+        let Ok(pl_uuid) = Uuid::parse_str(playlist_id.to_string().trim()) else {
+            return false;
+        };
+        let Some(svc) = self.library.as_ref() else {
+            return false;
+        };
+        match svc.delete_playlist(pl_uuid) {
+            Ok(deleted) => {
+                if deleted {
+                    self.as_mut().sync_playlists_revision();
+                }
+                deleted
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.as_mut().set_error_message(QString::from(msg.as_str()));
+                false
+            }
+        }
+    }
+
+    fn add_track_to_playlist(
+        mut self: Pin<&mut Self>,
+        playlist_id: &QString,
+        track_id: &QString,
+    ) -> bool {
+        let Ok(pl_uuid) = Uuid::parse_str(playlist_id.to_string().trim()) else {
+            return false;
+        };
+        let Ok(track_uuid) = Uuid::parse_str(track_id.to_string().trim()) else {
+            return false;
+        };
+        let Some(svc) = self.library.as_ref() else {
+            return false;
+        };
+        match svc.add_track_to_playlist(pl_uuid, track_uuid) {
+            Ok(added) => {
+                if added {
+                    self.as_mut().sync_playlists_revision();
+                }
+                added
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.as_mut().set_error_message(QString::from(msg.as_str()));
+                false
+            }
+        }
+    }
+
+    fn remove_track_from_playlist(
+        mut self: Pin<&mut Self>,
+        playlist_id: &QString,
+        index: i32,
+    ) -> bool {
+        if index < 0 {
+            return false;
+        }
+        let Ok(pl_uuid) = Uuid::parse_str(playlist_id.to_string().trim()) else {
+            return false;
+        };
+        let Some(svc) = self.library.as_ref() else {
+            return false;
+        };
+        match svc.remove_track_from_playlist(pl_uuid, index as usize) {
+            Ok(removed) => {
+                if removed {
+                    self.as_mut().sync_playlists_revision();
+                }
+                removed
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.as_mut().set_error_message(QString::from(msg.as_str()));
+                false
+            }
+        }
+    }
+
+    fn reorder_playlist_track(
+        mut self: Pin<&mut Self>,
+        playlist_id: &QString,
+        from_index: i32,
+        to_index: i32,
+    ) -> bool {
+        if from_index < 0 || to_index < 0 {
+            return false;
+        }
+        let Ok(pl_uuid) = Uuid::parse_str(playlist_id.to_string().trim()) else {
+            return false;
+        };
+        let Some(svc) = self.library.as_ref() else {
+            return false;
+        };
+        match svc.reorder_playlist_track(pl_uuid, from_index as usize, to_index as usize) {
+            Ok(ok) => {
+                if ok {
+                    self.as_mut().sync_playlists_revision();
+                }
+                ok
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                self.as_mut().set_error_message(QString::from(msg.as_str()));
+                false
+            }
+        }
+    }
+
+    fn import_playlist_m3u(mut self: Pin<&mut Self>, path_or_url: &QString) -> QString {
+        let path = normalize_local_path(&path_or_url.to_string());
+        let Some(svc) = self.library.as_ref() else {
+            return QString::from("");
+        };
+        match svc.import_playlist_m3u8(&path) {
+            Ok(pl) => {
+                let id_str = pl.id.to_string();
+                self.as_mut().sync_playlists_revision();
+                self.as_mut().set_error_message(QString::from(""));
+                QString::from(id_str.as_str())
+            }
+            Err(err) => {
+                let msg = format!("Failed to import playlist: {err}");
+                self.as_mut().set_error_message(QString::from(msg.as_str()));
+                QString::from("")
+            }
+        }
+    }
+
+    fn export_playlist_m3u(
+        mut self: Pin<&mut Self>,
+        playlist_id: &QString,
+        dest_path_or_url: &QString,
+    ) -> bool {
+        let Ok(pl_uuid) = Uuid::parse_str(playlist_id.to_string().trim()) else {
+            return false;
+        };
+        let mut dest = normalize_local_path(&dest_path_or_url.to_string());
+        if dest.extension().is_none() {
+            dest.set_extension("m3u8");
+        }
+        let Some(svc) = self.library.as_ref() else {
+            return false;
+        };
+        match svc.export_playlist_m3u8(pl_uuid, &dest) {
+            Ok(()) => {
+                self.as_mut().set_error_message(QString::from(""));
+                true
+            }
+            Err(err) => {
+                let msg = format!("Failed to export playlist: {err}");
+                self.as_mut().set_error_message(QString::from(msg.as_str()));
+                false
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Interactive Up Next Queue, Shuffle & Repeat
+    // -------------------------------------------------------------------------
+
+    fn play_next(mut self: Pin<&mut Self>, track_id: &QString) -> bool {
+        let Ok(uuid) = Uuid::parse_str(track_id.to_string().trim()) else {
+            return false;
+        };
+        self.as_mut().rust_mut().queue.play_next(uuid);
+        self.as_mut().notify_queue_changed();
+        true
+    }
+
+    fn add_to_queue(mut self: Pin<&mut Self>, track_id: &QString) -> bool {
+        let Ok(uuid) = Uuid::parse_str(track_id.to_string().trim()) else {
+            return false;
+        };
+        self.as_mut().rust_mut().queue.add_to_queue(uuid);
+        self.as_mut().notify_queue_changed();
+        true
+    }
+
+    fn remove_from_queue(mut self: Pin<&mut Self>, index: i32) -> bool {
+        if index < 0 {
+            return false;
+        }
+        let removed = self
+            .as_mut()
+            .rust_mut()
+            .queue
+            .remove_from_queue(index as usize)
+            .is_some();
+        if removed {
+            self.as_mut().notify_queue_changed();
+        }
+        removed
+    }
+
+    fn reorder_queue(mut self: Pin<&mut Self>, from_index: i32, to_index: i32) -> bool {
+        if from_index < 0 || to_index < 0 {
+            return false;
+        }
+        let ok = self
+            .as_mut()
+            .rust_mut()
+            .queue
+            .reorder_queue(from_index as usize, to_index as usize);
+        if ok {
+            self.as_mut().notify_queue_changed();
+        }
+        ok
+    }
+
+    fn clear_queue(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().queue.clear_queue();
+        self.as_mut().notify_queue_changed();
+    }
+
+    fn play_queue_index(mut self: Pin<&mut Self>, index: i32) -> bool {
+        if index < 0 {
+            return false;
+        }
+        let jumped = self
+            .as_mut()
+            .rust_mut()
+            .queue
+            .jump_to_queue_index(index as usize);
+        let ok = match jumped {
+            Some(id) => self.as_mut().play_track_by_id(id),
+            None => false,
+        };
+        self.as_mut().notify_queue_changed();
+        ok
+    }
+
+    fn queue_state_json(mut self: Pin<&mut Self>) -> QString {
+        let tracks = self
+            .library
+            .as_ref()
+            .map(|svc| svc.snapshot().tracks)
+            .unwrap_or_default();
+        let by_id: HashMap<Uuid, &IndexedTrack> =
+            tracks.iter().map(|entry| (entry.track.id, entry)).collect();
+        let domain_tracks: Vec<Track> = tracks.iter().map(|t| t.track.clone()).collect();
+
+        let current_dto = self
+            .queue
+            .current()
+            .and_then(|id| by_id.get(&id))
+            .map(|entry| SongDto::from_indexed(entry));
+
+        let up_next_dtos: Vec<SongDto> = self
+            .queue
+            .up_next()
+            .iter()
+            .filter_map(|id| by_id.get(id))
+            .map(|entry| SongDto::from_indexed(entry))
+            .collect();
+
+        let upcoming_ids = self
+            .as_mut()
+            .rust_mut()
+            .queue
+            .preview_upcoming(&domain_tracks, QUEUE_UPCOMING_PREVIEW_LIMIT);
+        let upcoming_dtos: Vec<SongDto> = upcoming_ids
+            .iter()
+            .filter_map(|id| by_id.get(id))
+            .map(|entry| SongDto::from_indexed(entry))
+            .collect();
+
+        let payload = QueueStateDto {
+            current: current_dto,
+            up_next: up_next_dtos,
+            upcoming: upcoming_dtos,
+        };
+        let json = serde_json::to_string(&payload).unwrap_or_else(|_| {
+            r#"{"current":null,"upNext":[],"upcoming":[]}"#.to_string()
+        });
+        QString::from(json.as_str())
+    }
+
+    fn cycle_shuffle_mode(mut self: Pin<&mut Self>) {
+        let next_mode = match self.queue.shuffle() {
+            ShuffleMode::Off => ShuffleMode::Random,
+            ShuffleMode::Random => ShuffleMode::Smart,
+            ShuffleMode::Smart => ShuffleMode::Off,
+        };
+        self.as_mut().rust_mut().queue.set_shuffle(next_mode);
+        self.as_mut()
+            .set_shuffle_mode(QString::from(shuffle_label(next_mode)));
+        self.as_mut().notify_queue_changed();
+        self.persist_current_settings();
+    }
+
+    fn cycle_repeat_mode(mut self: Pin<&mut Self>) {
+        let next_mode = match self.queue.repeat() {
+            RepeatMode::Off => RepeatMode::All,
+            RepeatMode::All => RepeatMode::One,
+            RepeatMode::One => RepeatMode::Off,
+        };
+        self.as_mut().rust_mut().queue.set_repeat(next_mode);
+        self.as_mut()
+            .set_repeat_mode(QString::from(repeat_label(next_mode)));
+        self.as_mut().notify_queue_changed();
+        self.persist_current_settings();
+    }
+
+    // -------------------------------------------------------------------------
+    // Instant Search
+    // -------------------------------------------------------------------------
+
+    fn search_library_json(
+        &self,
+        query: &QString,
+        lossless_only: bool,
+        min_duration_secs: i32,
+        max_duration_secs: i32,
+    ) -> QString {
+        let Some(svc) = self.library.as_ref() else {
+            return QString::from(
+                r#"{"elapsedMs":0,"totalSongs":0,"songs":[],"playlists":[],"artists":[],"albums":[]}"#,
+            );
+        };
+
+        let snap = svc.snapshot();
+        let playlists = svc.playlists();
+        let filter = SearchFilter {
+            lossless_only,
+            min_duration_secs: (min_duration_secs >= 0).then_some(min_duration_secs as u64),
+            max_duration_secs: (max_duration_secs >= 0).then_some(max_duration_secs as u64),
+        };
+
+        let query_str = query.to_string();
+        let results = {
+            let mut idx = self.search_index.lock().expect("search index lock");
+            if idx.revision() != snap.revision || idx.len() != snap.tracks.len() {
+                *idx = SearchIndex::build(snap.revision, &snap.tracks);
+            }
+            let started = Instant::now();
+            let res = idx.search(&query_str, &snap.tracks, &playlists, &filter);
+            (res, started.elapsed().as_secs_f64() * 1000.0)
+        };
+
+        let (indexed_res, elapsed_ms) = results;
+        let total_songs = indexed_res.song_indices.len();
+        let songs: Vec<SongDto> = indexed_res
+            .song_indices
+            .into_iter()
+            .take(SEARCH_MAX_SONGS_PAYLOAD)
+            .filter_map(|i| snap.tracks.get(i))
+            .map(SongDto::from_indexed)
+            .collect();
+
+        let playlist_dtos: Vec<PlaylistSummaryDto> = indexed_res
+            .playlists
+            .iter()
+            .map(|pl| summarize_playlist_dto(pl, &snap.tracks))
+            .collect();
+
+        let artist_dtos: Vec<ArtistDto> = indexed_res
+            .artists
+            .into_iter()
+            .map(|a| ArtistDto {
+                artist: a.artist,
+                album_count: a.album_count,
+                track_count: a.track_count,
+                total_duration_secs: a.total_duration_secs,
+                artwork_url: a
+                    .artwork_path
+                    .as_deref()
+                    .map(path_to_file_url)
+                    .unwrap_or_default(),
+            })
+            .collect();
+
+        let album_dtos: Vec<AlbumDto> = indexed_res
+            .albums
+            .into_iter()
+            .map(|a| AlbumDto {
+                album: a.album,
+                artist: a.artist,
+                track_count: a.track_count,
+                total_duration_secs: a.total_duration_secs,
+                year: a.year,
+                artwork_url: a
+                    .artwork_path
+                    .as_deref()
+                    .map(path_to_file_url)
+                    .unwrap_or_default(),
+            })
+            .collect();
+
+        let response = SearchResponseDto {
+            elapsed_ms,
+            total_songs,
+            songs,
+            playlists: playlist_dtos,
+            artists: artist_dtos,
+            albums: album_dtos,
+        };
+        let json = serde_json::to_string(&response).unwrap_or_else(|_| {
+            r#"{"elapsedMs":0,"totalSongs":0,"songs":[],"playlists":[],"artists":[],"albums":[]}"#
+                .to_string()
+        });
+        QString::from(json.as_str())
+    }
+
+    // -------------------------------------------------------------------------
+    // EQ & Internal Helpers
+    // -------------------------------------------------------------------------
+
+    fn eq_preset_names(&self) -> QVariant {
+        let list: QList<QVariant> = self
+            .eq_presets
+            .iter()
+            .map(|preset| QVariant::from(&QString::from(preset.name.as_str())))
+            .collect();
+        QVariant::from(&list)
+    }
+
+    fn select_eq_preset(mut self: Pin<&mut Self>, name: &QString) {
+        let requested = name.to_string();
+        if self.eq_presets.iter().any(|preset| preset.name == requested) {
+            self.as_mut()
+                .set_active_eq_preset(QString::from(requested.as_str()));
+            self.persist_current_settings();
+        }
+    }
+
+    fn play_track_by_id(mut self: Pin<&mut Self>, track_id: Uuid) -> bool {
+        let found = self.library.as_ref().and_then(|svc| {
+            svc.snapshot()
+                .tracks
+                .into_iter()
+                .find(|entry| entry.track.id == track_id)
+        });
+        match found {
+            Some(entry) => self
+                .as_mut()
+                .load_and_play_path(&entry.absolute_path, Some(entry.track.id)),
+            None => {
+                self.as_mut()
+                    .set_error_message(QString::from("Queued track is no longer in the library."));
+                false
+            }
+        }
+    }
+
+    fn load_and_play_path(
+        mut self: Pin<&mut Self>,
+        path: &Path,
+        track_id: Option<Uuid>,
+    ) -> bool {
+        self.as_mut().rust_mut().eof_handled = false;
+
+        let load_and_play = match self.engine.as_ref() {
+            Some(engine) => match engine.load_file(path) {
+                Ok(info) => match engine.play() {
+                    Ok(()) => Ok(info),
+                    Err(err) => Err(err.to_string()),
+                },
+                Err(err) => Err(err.to_string()),
+            },
+            None => Err("Audio output engine is not initialized.".to_string()),
+        };
+
+        match load_and_play {
+            Ok(info) => {
+                let artwork_url = self
+                    .library
+                    .as_ref()
+                    .and_then(|svc| svc.artwork_for_file(path))
+                    .map(|p| path_to_file_url(&p))
+                    .unwrap_or_default();
+                let id_str = track_id.map(|u| u.to_string()).unwrap_or_default();
+                self.as_mut()
+                    .set_current_track_id(QString::from(id_str.as_str()));
+                self.as_mut().apply_track_info(path, &info, &artwork_url);
+                self.as_mut().set_error_message(QString::from(""));
+                self.as_mut().sync_state();
+                true
+            }
+            Err(msg) => {
+                self.as_mut().set_error_message(QString::from(msg.as_str()));
+                self.as_mut().sync_state();
+                false
+            }
+        }
+    }
+
     fn apply_track_info(
         mut self: Pin<&mut Self>,
         path: &Path,
@@ -762,34 +1800,42 @@ impl ffi::PlayerController {
         self.as_mut().set_position_secs(0.0);
     }
 
-    fn eq_preset_names(&self) -> QVariant {
-        let list: QList<QVariant> = self
-            .eq_presets
-            .iter()
-            .map(|preset| QVariant::from(&QString::from(preset.name.as_str())))
-            .collect();
-        QVariant::from(&list)
+    fn domain_tracks(&self) -> Vec<Track> {
+        self.library
+            .as_ref()
+            .map(|svc| {
+                svc.snapshot()
+                    .tracks
+                    .into_iter()
+                    .map(|entry| entry.track)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
-    fn select_eq_preset(mut self: Pin<&mut Self>, name: &QString) {
-        let requested = name.to_string();
-        if self.eq_presets.iter().any(|preset| preset.name == requested) {
-            self.as_mut()
-                .set_active_eq_preset(QString::from(requested.as_str()));
-            self.persist_current_settings();
+    fn notify_queue_changed(mut self: Pin<&mut Self>) {
+        let q_len = self.queue.up_next().len() as i32;
+        let can_prev = self.queue.can_go_previous() || *self.has_track();
+        let can_next = self.queue.can_go_next();
+        let next_rev = self.queue_revision.wrapping_add(1);
+
+        if *self.queue_count() != q_len {
+            self.as_mut().set_queue_count(q_len);
         }
+        if *self.can_go_previous() != can_prev {
+            self.as_mut().set_can_go_previous(can_prev);
+        }
+        if *self.can_go_next() != can_next {
+            self.as_mut().set_can_go_next(can_next);
+        }
+        self.as_mut().set_queue_revision(next_rev);
     }
 
-    fn cycle_shuffle_mode(mut self: Pin<&mut Self>) {
-        let next_mode = match self.shuffle {
-            ShuffleMode::Off => ShuffleMode::Random,
-            ShuffleMode::Random => ShuffleMode::Smart,
-            ShuffleMode::Smart => ShuffleMode::Off,
-        };
-        self.as_mut().rust_mut().shuffle = next_mode;
-        self.as_mut()
-            .set_shuffle_mode(QString::from(shuffle_label(next_mode)));
-        self.persist_current_settings();
+    fn sync_playlists_revision(mut self: Pin<&mut Self>) {
+        if let Some(rev) = self.library.as_ref().map(|svc| svc.playlists_revision()) {
+            self.as_mut().rust_mut().last_playlists_revision = rev;
+            self.as_mut().set_playlists_revision(rev as i32);
+        }
     }
 
     fn persist_current_settings(&self) {
@@ -800,8 +1846,31 @@ impl ffi::PlayerController {
         settings.volume = *self.volume() as f32;
         settings.playback_speed = *self.playback_speed();
         settings.active_eq_preset = self.active_eq_preset().to_string();
-        settings.shuffle_mode = self.shuffle;
+        settings.shuffle_mode = self.queue.shuffle();
+        settings.repeat_mode = self.queue.repeat();
         let _ = svc.update_settings_async(settings);
+    }
+}
+
+fn summarize_playlist_dto(playlist: &Playlist, tracks: &[IndexedTrack]) -> PlaylistSummaryDto {
+    let resolved = playlist.resolve_tracks(tracks);
+    let mut total_duration_secs = 0u64;
+    let mut missing_count = 0usize;
+    for (track_ref, maybe) in playlist.tracks.iter().zip(resolved.into_iter()) {
+        match maybe {
+            Some(entry) => total_duration_secs += entry.track.duration_secs,
+            None => {
+                missing_count += 1;
+                total_duration_secs += track_ref.fingerprint.duration_secs;
+            }
+        }
+    }
+    PlaylistSummaryDto {
+        id: playlist.id.to_string(),
+        name: playlist.name.clone(),
+        track_count: playlist.tracks.len(),
+        total_duration_secs,
+        missing_count,
     }
 }
 
@@ -810,6 +1879,14 @@ fn shuffle_label(mode: ShuffleMode) -> &'static str {
         ShuffleMode::Off => "Off",
         ShuffleMode::Random => "Random",
         ShuffleMode::Smart => "Smart",
+    }
+}
+
+fn repeat_label(mode: RepeatMode) -> &'static str {
+    match mode {
+        RepeatMode::Off => "Off",
+        RepeatMode::All => "All",
+        RepeatMode::One => "One",
     }
 }
 
@@ -894,7 +1971,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_controller_loads_builtin_eq_presets() {
+    fn default_controller_loads_builtin_eq_presets_and_queue_defaults() {
         let state = PlayerControllerRust::default();
         assert!(!state.playing);
         assert!(!state.has_track);
@@ -902,6 +1979,9 @@ mod tests {
         assert_eq!(state.volume, 1.0);
         assert_eq!(state.playback_speed, 1.0);
         assert_eq!(state.active_eq_preset.to_string(), "Flat");
+        assert_eq!(state.repeat_mode.to_string(), "Off");
+        assert_eq!(state.shuffle_mode.to_string(), "Off");
+        assert_eq!(state.queue_count, 0);
         assert_eq!(state.eq_presets.len(), 7);
         assert!(state.library.is_some());
     }

@@ -1,0 +1,583 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+Item {
+    id: root
+
+    required property var player
+    required property bool isCompact
+    required property var formatTimeFn
+
+    property bool losslessOnly: false
+    property int durationPreset: 0 // 0 = Any, 1 = Short (<3m), 2 = Medium (3-6m), 3 = Long (>6m)
+    property int categoryTab: 0    // 0 = All, 1 = Songs, 2 = Playlists, 3 = Artists, 4 = Albums
+
+    property real elapsedMs: 0.0
+    property int totalSongsCount: 0
+    property var resultSongs: []
+    property var resultPlaylists: []
+    property var resultArtists: []
+    property var resultAlbums: []
+
+    signal openArtist(string artist)
+    signal openAlbum(string album)
+    signal openPlaylist(string playlistId)
+    signal requestAddTrackToPlaylist(string trackId, string trackTitle)
+
+    function focusInput() {
+        searchField.forceActiveFocus()
+        searchField.selectAll()
+    }
+
+    function minDurationForPreset() {
+        if (durationPreset === 2) return 180
+        if (durationPreset === 3) return 361
+        return -1
+    }
+
+    function maxDurationForPreset() {
+        if (durationPreset === 1) return 179
+        if (durationPreset === 2) return 360
+        return -1
+    }
+
+    function refreshSearch() {
+        try {
+            var raw = player.searchLibraryJson(
+                searchField.text,
+                losslessOnly,
+                minDurationForPreset(),
+                maxDurationForPreset()
+            )
+            var parsed = JSON.parse(raw)
+            elapsedMs = parsed.elapsedMs || 0.0
+            totalSongsCount = parsed.totalSongs || 0
+            resultSongs = parsed.songs || []
+            resultPlaylists = parsed.playlists || []
+            resultArtists = parsed.artists || []
+            resultAlbums = parsed.albums || []
+        } catch (err) {
+            elapsedMs = 0.0
+            totalSongsCount = 0
+            resultSongs = []
+            resultPlaylists = []
+            resultArtists = []
+            resultAlbums = []
+        }
+    }
+
+    function playSearchSongAt(idx) {
+        var ids = []
+        for (var i = 0; i < resultSongs.length; i++) {
+            ids.push(resultSongs[i].id)
+        }
+        player.playTrackList(JSON.stringify(ids), idx)
+    }
+
+    Component.onCompleted: refreshSearch()
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 12
+
+        // Live search input
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            TextField {
+                id: searchField
+                Layout.fillWidth: true
+                placeholderText: qsTr("Instant search songs, playlists, artists, albums... (Ctrl/Cmd+F)")
+                font.pixelSize: 14
+                onTextChanged: root.refreshSearch()
+            }
+
+            Button {
+                visible: searchField.text.length > 0
+                text: qsTr("Clear")
+                onClicked: {
+                    searchField.text = ""
+                    searchField.forceActiveFocus()
+                }
+            }
+        }
+
+        // Filter chips (Lossless + Duration)
+        Flow {
+            Layout.fillWidth: true
+            spacing: 8
+
+            Button {
+                text: qsTr("Lossless Only (FLAC/WAV)")
+                checkable: true
+                checked: root.losslessOnly
+                highlighted: root.losslessOnly
+                onClicked: {
+                    root.losslessOnly = !root.losslessOnly
+                    root.refreshSearch()
+                }
+            }
+
+            Repeater {
+                model: [
+                    { label: qsTr("Any Duration"), preset: 0 },
+                    { label: qsTr("< 3 min"), preset: 1 },
+                    { label: qsTr("3–6 min"), preset: 2 },
+                    { label: qsTr("> 6 min"), preset: 3 }
+                ]
+                delegate: Button {
+                    required property var modelData
+                    text: modelData.label
+                    highlighted: root.durationPreset === modelData.preset
+                    onClicked: {
+                        root.durationPreset = modelData.preset
+                        root.refreshSearch()
+                    }
+                }
+            }
+        }
+
+        // Category selector + live latency summary
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+
+            Flow {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Repeater {
+                    model: [
+                        qsTr("All"),
+                        qsTr("Songs (%1)").arg(root.totalSongsCount),
+                        qsTr("Playlists (%1)").arg(root.resultPlaylists.length),
+                        qsTr("Artists (%1)").arg(root.resultArtists.length),
+                        qsTr("Albums (%1)").arg(root.resultAlbums.length)
+                    ]
+                    delegate: Button {
+                        required property int index
+                        required property string modelData
+                        text: modelData
+                        highlighted: root.categoryTab === index
+                        onClicked: root.categoryTab = index
+                    }
+                }
+            }
+
+            Label {
+                visible: !root.isCompact
+                text: qsTr("%1 ms").arg(root.elapsedMs.toFixed(2))
+                color: "#60A5FA"
+                font.pixelSize: 12
+                font.family: "monospace"
+            }
+        }
+
+        // Categorized results scroll area
+        Flickable {
+            id: resultsFlick
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            contentWidth: width
+            contentHeight: resultsCol.implicitHeight + 16
+            ScrollBar.vertical: ScrollBar {}
+
+            ColumnLayout {
+                id: resultsCol
+                width: resultsFlick.width
+                spacing: 16
+
+                // Empty state
+                Rectangle {
+                    visible: root.resultSongs.length === 0
+                             && root.resultPlaylists.length === 0
+                             && root.resultArtists.length === 0
+                             && root.resultAlbums.length === 0
+                    Layout.fillWidth: true
+                    implicitHeight: 120
+                    radius: 10
+                    color: "#171920"
+                    border.color: "#262A36"
+
+                    Label {
+                        anchors.centerIn: parent
+                        text: player.libraryTrackCount === 0
+                              ? qsTr("Add a music folder in Library to start searching.")
+                              : qsTr("No matching songs, playlists, artists, or albums for current filters.")
+                        color: "#9CA3AF"
+                        font.pixelSize: 13
+                    }
+                }
+
+                // PLAYLISTS SECTION
+                ColumnLayout {
+                    visible: (root.categoryTab === 0 || root.categoryTab === 2) && root.resultPlaylists.length > 0
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Label {
+                        text: qsTr("Playlists (%1)").arg(root.resultPlaylists.length)
+                        color: "#F3F4F6"
+                        font.pixelSize: 15
+                        font.weight: Font.DemiBold
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Repeater {
+                            model: root.categoryTab === 0 ? root.resultPlaylists.slice(0, 8) : root.resultPlaylists
+                            delegate: Rectangle {
+                                required property var modelData
+                                radius: 8
+                                color: plHitMouse.containsMouse ? "#1E222E" : "#171920"
+                                border.color: "#262A36"
+                                implicitWidth: Math.min(resultsCol.width, Math.max(180, plHitRow.implicitWidth + 24))
+                                implicitHeight: 46
+
+                                MouseArea {
+                                    id: plHitMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.openPlaylist(modelData.id)
+                                }
+
+                                RowLayout {
+                                    id: plHitRow
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 8
+                                    spacing: 8
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 1
+
+                                        Label {
+                                            text: modelData.name
+                                            color: "#F9FAFB"
+                                            font.pixelSize: 13
+                                            font.weight: Font.Medium
+                                            elide: Text.ElideRight
+                                        }
+
+                                        Label {
+                                            text: qsTr("%1 tracks").arg(modelData.trackCount)
+                                            color: "#9CA3AF"
+                                            font.pixelSize: 11
+                                        }
+                                    }
+
+                                    ToolButton {
+                                        text: "▶"
+                                        implicitWidth: 28
+                                        implicitHeight: 28
+                                        onClicked: player.playPlaylist(modelData.id, 0, false)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ARTISTS SECTION
+                ColumnLayout {
+                    visible: (root.categoryTab === 0 || root.categoryTab === 3) && root.resultArtists.length > 0
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Label {
+                        text: qsTr("Artists (%1)").arg(root.resultArtists.length)
+                        color: "#F3F4F6"
+                        font.pixelSize: 15
+                        font.weight: Font.DemiBold
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Repeater {
+                            model: root.categoryTab === 0 ? root.resultArtists.slice(0, 12) : root.resultArtists
+                            delegate: Rectangle {
+                                required property var modelData
+                                radius: 18
+                                color: artHitMouse.containsMouse ? "#1E293B" : "#171920"
+                                border.color: "#2B3245"
+                                implicitWidth: artHitRow.implicitWidth + 24
+                                implicitHeight: 38
+
+                                MouseArea {
+                                    id: artHitMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.openArtist(modelData.artist)
+                                }
+
+                                RowLayout {
+                                    id: artHitRow
+                                    anchors.centerIn: parent
+                                    spacing: 8
+
+                                    Label {
+                                        text: modelData.artist
+                                        color: "#F9FAFB"
+                                        font.pixelSize: 13
+                                        font.weight: Font.Medium
+                                    }
+
+                                    Label {
+                                        text: qsTr("(%1)").arg(modelData.trackCount)
+                                        color: "#9CA3AF"
+                                        font.pixelSize: 11
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ALBUMS SECTION
+                ColumnLayout {
+                    visible: (root.categoryTab === 0 || root.categoryTab === 4) && root.resultAlbums.length > 0
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Label {
+                        text: qsTr("Albums (%1)").arg(root.resultAlbums.length)
+                        color: "#F3F4F6"
+                        font.pixelSize: 15
+                        font.weight: Font.DemiBold
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Repeater {
+                            model: root.categoryTab === 0 ? root.resultAlbums.slice(0, 10) : root.resultAlbums
+                            delegate: Rectangle {
+                                required property var modelData
+                                width: root.isCompact ? Math.floor((resultsCol.width - 8) / 2) : 220
+                                height: 64
+                                radius: 8
+                                color: albHitMouse.containsMouse ? "#1E222E" : "#171920"
+                                border.color: "#262A36"
+
+                                MouseArea {
+                                    id: albHitMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.openAlbum(modelData.album)
+                                }
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.margins: 8
+                                    spacing: 8
+
+                                    Rectangle {
+                                        Layout.preferredWidth: 44
+                                        Layout.preferredHeight: 44
+                                        radius: 6
+                                        color: "#232736"
+                                        clip: true
+
+                                        Image {
+                                            anchors.fill: parent
+                                            source: modelData.artworkUrl || ""
+                                            fillMode: Image.PreserveAspectCrop
+                                            asynchronous: true
+                                            cache: true
+                                            visible: status === Image.Ready
+                                        }
+
+                                        Label {
+                                            anchors.centerIn: parent
+                                            visible: !modelData.artworkUrl || modelData.artworkUrl.length === 0
+                                            text: "♫"
+                                            color: "#6B7280"
+                                            font.pixelSize: 18
+                                        }
+                                    }
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: modelData.album
+                                            color: "#F9FAFB"
+                                            font.pixelSize: 13
+                                            font.weight: Font.Medium
+                                            elide: Text.ElideRight
+                                        }
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: qsTr("%1 • %2 tracks").arg(modelData.artist).arg(modelData.trackCount)
+                                            color: "#9CA3AF"
+                                            font.pixelSize: 11
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // SONGS SECTION
+                ColumnLayout {
+                    visible: (root.categoryTab === 0 || root.categoryTab === 1) && root.resultSongs.length > 0
+                    Layout.fillWidth: true
+                    spacing: 4
+
+                    Label {
+                        text: root.totalSongsCount > root.resultSongs.length
+                              ? qsTr("Songs (showing %1 of %2)").arg(root.resultSongs.length).arg(root.totalSongsCount)
+                              : qsTr("Songs (%1)").arg(root.totalSongsCount)
+                        color: "#F3F4F6"
+                        font.pixelSize: 15
+                        font.weight: Font.DemiBold
+                        Layout.bottomMargin: 2
+                    }
+
+                    Repeater {
+                        model: root.resultSongs
+                        delegate: Rectangle {
+                            required property int index
+                            required property var modelData
+                            Layout.fillWidth: true
+                            implicitHeight: 54
+                            radius: 8
+                            readonly property bool isCurrent: player.currentFilePath === modelData.absolutePath
+                            color: isCurrent ? "#1E293B" : (sMouse.containsMouse ? "#1A1D26" : "#15171E")
+                            border.color: isCurrent ? "#3B82F6" : "transparent"
+                            border.width: 1
+
+                            MouseArea {
+                                id: sMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.playSearchSongAt(index)
+                            }
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 8
+                                spacing: 10
+
+                                Rectangle {
+                                    Layout.preferredWidth: 38
+                                    Layout.preferredHeight: 38
+                                    radius: 5
+                                    color: "#222634"
+                                    clip: true
+
+                                    Image {
+                                        anchors.fill: parent
+                                        source: modelData.artworkUrl || ""
+                                        fillMode: Image.PreserveAspectCrop
+                                        asynchronous: true
+                                        cache: true
+                                        visible: status === Image.Ready
+                                    }
+
+                                    Label {
+                                        anchors.centerIn: parent
+                                        visible: !modelData.artworkUrl || modelData.artworkUrl.length === 0
+                                        text: "♪"
+                                        color: "#6B7280"
+                                        font.pixelSize: 16
+                                    }
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 1
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: modelData.title
+                                        color: isCurrent ? "#93C5FD" : "#F9FAFB"
+                                        font.pixelSize: 13
+                                        font.weight: Font.Medium
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: qsTr("%1 • %2").arg(modelData.artist).arg(modelData.album)
+                                        color: "#9CA3AF"
+                                        font.pixelSize: 11
+                                        elide: Text.ElideRight
+                                    }
+                                }
+
+                                Rectangle {
+                                    visible: !root.isCompact
+                                    radius: 4
+                                    color: modelData.lossless ? "#1E3A5F" : "#232736"
+                                    implicitWidth: sFmt.implicitWidth + 10
+                                    implicitHeight: sFmt.implicitHeight + 4
+
+                                    Label {
+                                        id: sFmt
+                                        anchors.centerIn: parent
+                                        text: modelData.format
+                                        color: modelData.lossless ? "#60A5FA" : "#9CA3AF"
+                                        font.pixelSize: 10
+                                        font.weight: Font.Medium
+                                    }
+                                }
+
+                                Label {
+                                    text: root.formatTimeFn(modelData.durationSecs)
+                                    color: "#9CA3AF"
+                                    font.pixelSize: 12
+                                    font.family: "monospace"
+                                }
+
+                                ToolButton {
+                                    visible: !root.isCompact
+                                    text: "Next"
+                                    implicitHeight: 28
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Play Next")
+                                    onClicked: player.playNext(modelData.id)
+                                }
+
+                                ToolButton {
+                                    text: "+Q"
+                                    implicitHeight: 28
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Add to Up Next Queue")
+                                    onClicked: player.addToQueue(modelData.id)
+                                }
+
+                                ToolButton {
+                                    text: "+Pl"
+                                    implicitHeight: 28
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Add to Playlist")
+                                    onClicked: root.requestAddTrackToPlaylist(modelData.id, modelData.title)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

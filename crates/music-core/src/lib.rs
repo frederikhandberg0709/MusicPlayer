@@ -24,6 +24,6 @@ pub use library::{
     StoragePaths,
 };
 pub use playlist::{Playlist, PlaylistTrackRef};
-pub use queue::{PlaybackQueue, ShuffleMode};
-pub use search::{SearchFilter, SearchResults, search_library};
+pub use queue::{PlaybackQueue, RepeatMode, ShuffleMode};
+pub use search::{IndexedSearchResults, SearchFilter, SearchIndex, SearchResults, search_library};
 pub use track::{AudioFormat, Track, TrackFingerprint};

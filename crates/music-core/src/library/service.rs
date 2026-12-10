@@ -16,7 +16,7 @@ use crate::library::storage::{
 };
 use crate::library::LibraryError;
 use crate::playlist::Playlist;
-use crate::track::{AudioFormat, Track, TrackFingerprint};
+use crate::track::{AudioFormat, TrackFingerprint};
 
 const WATCH_DEBOUNCE_MS: u64 = 150;
 const WATCH_MAX_DELAY_MS: u64 = 600;
@@ -54,15 +54,20 @@ enum LibraryCommand {
         playlists: Vec<Playlist>,
         reply: Option<mpsc::Sender<Result<(), LibraryError>>>,
     },
+    MutatePlaylists {
+        op: Box<dyn FnOnce(&mut Vec<Playlist>, &[IndexedTrack]) -> bool + Send>,
+        reply: mpsc::Sender<Result<bool, LibraryError>>,
+    },
     FsPaths(Vec<PathBuf>),
     Shutdown,
 }
 
 /// Off-UI-thread library service managing SQLite + JSON persistence, incremental scanning,
-/// album art thumbnail caching, and live recursive directory watching.
+/// album art thumbnail caching, virtual playlists, and live recursive directory watching.
 pub struct LibraryService {
     cmd_tx: mpsc::Sender<LibraryCommand>,
     revision: Arc<AtomicU64>,
+    playlists_revision: Arc<AtomicU64>,
     scanning: Arc<AtomicBool>,
     snapshot: Arc<RwLock<LibrarySnapshot>>,
     settings: Arc<RwLock<AppSettings>>,
@@ -95,6 +100,7 @@ impl LibraryService {
         };
 
         let revision = Arc::new(AtomicU64::new(1));
+        let playlists_revision = Arc::new(AtomicU64::new(1));
         let scanning = Arc::new(AtomicBool::new(!watched_folders.is_empty()));
         let snapshot = Arc::new(RwLock::new(initial_snapshot));
         let settings_lock = Arc::new(RwLock::new(settings));
@@ -104,6 +110,7 @@ impl LibraryService {
         let watch_tx = cmd_tx.clone();
 
         let worker_rev = Arc::clone(&revision);
+        let worker_pl_rev = Arc::clone(&playlists_revision);
         let worker_scan = Arc::clone(&scanning);
         let worker_snap = Arc::clone(&snapshot);
         let worker_settings = Arc::clone(&settings_lock);
@@ -116,6 +123,7 @@ impl LibraryService {
                     store,
                     watch_tx,
                     worker_rev,
+                    worker_pl_rev,
                     worker_scan,
                     worker_snap,
                     worker_settings,
@@ -136,6 +144,7 @@ impl LibraryService {
         Ok(Self {
             cmd_tx,
             revision,
+            playlists_revision,
             scanning,
             snapshot,
             settings: settings_lock,
@@ -146,6 +155,10 @@ impl LibraryService {
 
     pub fn revision(&self) -> u64 {
         self.revision.load(Ordering::Acquire)
+    }
+
+    pub fn playlists_revision(&self) -> u64 {
+        self.playlists_revision.load(Ordering::Acquire)
     }
 
     pub fn is_scanning(&self) -> bool {
@@ -257,9 +270,6 @@ impl LibraryService {
 
     /// Persists virtual playlists to `playlists.json` and waits for completion.
     pub fn save_playlists_blocking(&self, playlists: Vec<Playlist>) -> Result<(), LibraryError> {
-        if let Ok(mut guard) = self.playlists.write() {
-            *guard = playlists.clone();
-        }
         let (tx, rx) = mpsc::channel();
         self.cmd_tx
             .send(LibraryCommand::SavePlaylists {
@@ -268,6 +278,150 @@ impl LibraryService {
             })
             .map_err(|_| LibraryError::ServiceStopped)?;
         rx.recv().map_err(|_| LibraryError::ServiceStopped)?
+    }
+
+    fn mutate_playlists<F>(&self, op: F) -> Result<bool, LibraryError>
+    where
+        F: FnOnce(&mut Vec<Playlist>, &[IndexedTrack]) -> bool + Send + 'static,
+    {
+        let (tx, rx) = mpsc::channel();
+        self.cmd_tx
+            .send(LibraryCommand::MutatePlaylists {
+                op: Box::new(op),
+                reply: tx,
+            })
+            .map_err(|_| LibraryError::ServiceStopped)?;
+        rx.recv().map_err(|_| LibraryError::ServiceStopped)?
+    }
+
+    /// Creates a new empty virtual playlist and persists it atomically.
+    pub fn create_playlist(&self, name: impl Into<String>) -> Result<Playlist, LibraryError> {
+        let trimmed = name.into().trim().to_string();
+        if trimmed.is_empty() {
+            return Err(LibraryError::Storage(
+                "playlist name cannot be empty".into(),
+            ));
+        }
+        let playlist = Playlist::new(trimmed);
+        let created = playlist.clone();
+        self.mutate_playlists(move |playlists, _| {
+            playlists.push(playlist);
+            true
+        })?;
+        Ok(created)
+    }
+
+    /// Renames an existing virtual playlist.
+    pub fn rename_playlist(
+        &self,
+        playlist_id: Uuid,
+        new_name: impl Into<String>,
+    ) -> Result<bool, LibraryError> {
+        let trimmed = new_name.into().trim().to_string();
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        self.mutate_playlists(move |playlists, _| {
+            if let Some(pl) = playlists.iter_mut().find(|p| p.id == playlist_id) {
+                pl.rename(trimmed)
+            } else {
+                false
+            }
+        })
+    }
+
+    /// Deletes a virtual playlist without touching any audio files on disk.
+    pub fn delete_playlist(&self, playlist_id: Uuid) -> Result<bool, LibraryError> {
+        self.mutate_playlists(move |playlists, _| {
+            let before = playlists.len();
+            playlists.retain(|p| p.id != playlist_id);
+            playlists.len() != before
+        })
+    }
+
+    /// Appends a library track reference to a virtual playlist.
+    pub fn add_track_to_playlist(
+        &self,
+        playlist_id: Uuid,
+        track_id: Uuid,
+    ) -> Result<bool, LibraryError> {
+        self.mutate_playlists(move |playlists, tracks| {
+            let Some(found) = tracks.iter().find(|t| t.track.id == track_id) else {
+                return false;
+            };
+            let Some(pl) = playlists.iter_mut().find(|p| p.id == playlist_id) else {
+                return false;
+            };
+            pl.add_track(&found.track);
+            true
+        })
+    }
+
+    /// Removes a track reference at `index` from a virtual playlist.
+    pub fn remove_track_from_playlist(
+        &self,
+        playlist_id: Uuid,
+        index: usize,
+    ) -> Result<bool, LibraryError> {
+        self.mutate_playlists(move |playlists, _| {
+            playlists
+                .iter_mut()
+                .find(|p| p.id == playlist_id)
+                .and_then(|pl| pl.remove_track(index))
+                .is_some()
+        })
+    }
+
+    /// Reorders a track within a virtual playlist (drag-and-drop).
+    pub fn reorder_playlist_track(
+        &self,
+        playlist_id: Uuid,
+        from_index: usize,
+        to_index: usize,
+    ) -> Result<bool, LibraryError> {
+        self.mutate_playlists(move |playlists, _| {
+            playlists
+                .iter_mut()
+                .find(|p| p.id == playlist_id)
+                .map(|pl| pl.reorder(from_index, to_index))
+                .unwrap_or(false)
+        })
+    }
+
+    /// Imports an `.m3u` or `.m3u8` file from disk, matching & relinking against the indexed library.
+    pub fn import_playlist_m3u8(&self, path: &Path) -> Result<Playlist, LibraryError> {
+        let tracks = self.snapshot().tracks;
+        let imported = Playlist::import_m3u8_file(path, &tracks).map_err(|source| {
+            LibraryError::Io {
+                path: Some(path.to_path_buf()),
+                source,
+            }
+        })?;
+        let created = imported.clone();
+        self.mutate_playlists(move |playlists, _| {
+            playlists.push(imported);
+            true
+        })?;
+        Ok(created)
+    }
+
+    /// Exports a virtual playlist to a UTF-8 `.m3u8` file compatible with external players.
+    pub fn export_playlist_m3u8(
+        &self,
+        playlist_id: Uuid,
+        dest: &Path,
+    ) -> Result<(), LibraryError> {
+        let playlists = self.playlists();
+        let Some(playlist) = playlists.iter().find(|p| p.id == playlist_id) else {
+            return Err(LibraryError::Storage("playlist not found".into()));
+        };
+        let tracks = self.snapshot().tracks;
+        playlist
+            .export_m3u8_file(dest, &tracks)
+            .map_err(|source| LibraryError::Io {
+                path: Some(dest.to_path_buf()),
+                source,
+            })
     }
 
     /// Looks up a cached artwork path for a given local file path from the live snapshot.
@@ -296,6 +450,7 @@ struct LibraryWorker {
     watcher: Option<RecommendedWatcher>,
     watched_roots: HashSet<PathBuf>,
     revision: Arc<AtomicU64>,
+    playlists_revision: Arc<AtomicU64>,
     scanning: Arc<AtomicBool>,
     snapshot: Arc<RwLock<LibrarySnapshot>>,
     settings: Arc<RwLock<AppSettings>>,
@@ -311,6 +466,7 @@ impl LibraryWorker {
         store: LibraryStore,
         watch_tx: mpsc::Sender<LibraryCommand>,
         revision: Arc<AtomicU64>,
+        playlists_revision: Arc<AtomicU64>,
         scanning: Arc<AtomicBool>,
         snapshot: Arc<RwLock<LibrarySnapshot>>,
         settings: Arc<RwLock<AppSettings>>,
@@ -333,6 +489,7 @@ impl LibraryWorker {
             watcher,
             watched_roots: HashSet::new(),
             revision,
+            playlists_revision,
             scanning,
             snapshot,
             settings,
@@ -455,10 +612,15 @@ impl LibraryWorker {
                     if let Ok(mut guard) = self.playlists.write() {
                         *guard = playlists;
                     }
+                    self.playlists_revision.fetch_add(1, Ordering::AcqRel);
                 }
                 if let Some(tx) = reply {
                     let _ = tx.send(res);
                 }
+            }
+            LibraryCommand::MutatePlaylists { op, reply } => {
+                let res = self.handle_mutate_playlists(op);
+                let _ = reply.send(res);
             }
             LibraryCommand::FsPaths(paths) => {
                 let now = Instant::now();
@@ -526,9 +688,7 @@ impl LibraryWorker {
         match result {
             Ok(stats) => {
                 self.last_error = None;
-                if stats.changed() {
-                    self.relink_saved_playlists();
-                }
+                self.relink_saved_playlists();
                 self.publish_snapshot(Some(stats));
                 Ok(stats)
             }
@@ -653,6 +813,23 @@ impl LibraryWorker {
         }
     }
 
+    fn handle_mutate_playlists(
+        &mut self,
+        op: Box<dyn FnOnce(&mut Vec<Playlist>, &[IndexedTrack]) -> bool + Send>,
+    ) -> Result<bool, LibraryError> {
+        let mut playlists = self.store.load_playlists()?;
+        let tracks = self.store.all_tracks()?;
+        let changed = op(&mut playlists, &tracks);
+        if changed {
+            self.store.save_playlists(&playlists)?;
+            if let Ok(mut guard) = self.playlists.write() {
+                *guard = playlists;
+            }
+            self.playlists_revision.fetch_add(1, Ordering::AcqRel);
+        }
+        Ok(changed)
+    }
+
     fn relink_saved_playlists(&mut self) {
         let Ok(tracks) = self.store.all_tracks() else {
             return;
@@ -663,16 +840,16 @@ impl LibraryWorker {
         if playlists.is_empty() {
             return;
         }
-        let domain_tracks: Vec<Track> = tracks.into_iter().map(|t| t.track).collect();
         let mut repaired_total = 0usize;
         for playlist in &mut playlists {
-            repaired_total += playlist.relink_moved_tracks(&domain_tracks);
+            repaired_total += playlist.relink_moved_indexed_tracks(&tracks);
         }
         if repaired_total > 0 {
             let _ = self.store.save_playlists(&playlists);
             if let Ok(mut guard) = self.playlists.write() {
                 *guard = playlists;
             }
+            self.playlists_revision.fetch_add(1, Ordering::AcqRel);
         }
     }
 

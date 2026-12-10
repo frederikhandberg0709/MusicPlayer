@@ -20,12 +20,19 @@ ApplicationWindow {
     property string selectedArtistFilter: ""
     property string selectedAlbumFilter: ""
     property bool showFoldersPanel: false
+    property bool showQueuePanel: false
     property real lastNonZeroVolume: 1.0
 
     property var songsModel: []
     property var albumsModel: []
     property var artistsModel: []
     property var foldersModel: []
+    property var playlistsModel: []
+    property var queueState: ({ current: null, upNext: [], upcoming: [] })
+
+    property string pendingExportPlaylistId: ""
+    property string pendingAddTrackId: ""
+    property string pendingAddTrackTitle: ""
 
     readonly property var speedOptions: [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
     readonly property var navItems: [
@@ -88,6 +95,47 @@ ApplicationWindow {
             artistsModel = []
             foldersModel = []
         }
+        refreshPlaylistsModel()
+        refreshQueueState()
+        if (searchView) {
+            searchView.refreshSearch()
+        }
+    }
+
+    function refreshPlaylistsModel() {
+        try {
+            playlistsModel = JSON.parse(player.playlistsJson())
+        } catch (err) {
+            playlistsModel = []
+        }
+        if (playlistsView) {
+            playlistsView.refreshSelectedTracks()
+        }
+        if (searchView) {
+            searchView.refreshSearch()
+        }
+    }
+
+    function refreshQueueState() {
+        try {
+            queueState = JSON.parse(player.queueStateJson())
+        } catch (err) {
+            queueState = { current: null, upNext: [], upcoming: [] }
+        }
+    }
+
+    function playFilteredSongsAt(idx) {
+        var ids = []
+        for (var i = 0; i < songsModel.length; i++) {
+            ids.push(songsModel[i].id)
+        }
+        player.playTrackList(JSON.stringify(ids), idx)
+    }
+
+    function openAddTrackToPlaylistDialog(trackId, trackTitle) {
+        pendingAddTrackId = trackId
+        pendingAddTrackTitle = trackTitle
+        addToPlaylistDialog.open()
     }
 
     function clearLibraryFilters() {
@@ -100,6 +148,8 @@ ApplicationWindow {
         id: player
 
         onLibraryRevisionChanged: window.refreshLibraryModels()
+        onPlaylistsRevisionChanged: window.refreshPlaylistsModel()
+        onQueueRevisionChanged: window.refreshQueueState()
     }
 
     Component.onCompleted: {
@@ -148,8 +198,116 @@ ApplicationWindow {
         }
     }
 
+    FileDialog {
+        id: importM3uDialog
+        title: qsTr("Import M3U / M3U8 Playlist")
+        fileMode: FileDialog.OpenFile
+        nameFilters: [
+            qsTr("M3U Playlists (*.m3u8 *.m3u)"),
+            qsTr("All files (*)")
+        ]
+        onAccepted: {
+            var newId = player.importPlaylistM3u(selectedFile.toString())
+            window.refreshPlaylistsModel()
+            if (newId && newId.length > 0) {
+                window.activeTab = 1
+                playlistsView.selectPlaylist(newId)
+            }
+        }
+    }
+
+    FileDialog {
+        id: exportM3uDialog
+        title: qsTr("Export Playlist as M3U8")
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "m3u8"
+        nameFilters: [
+            qsTr("UTF-8 M3U8 Playlist (*.m3u8)"),
+            qsTr("M3U Playlist (*.m3u)")
+        ]
+        onAccepted: {
+            if (window.pendingExportPlaylistId.length > 0) {
+                player.exportPlaylistM3u(window.pendingExportPlaylistId, selectedFile.toString())
+                window.pendingExportPlaylistId = ""
+            }
+        }
+    }
+
+    // Reusable picker dialog to add any Library or Search song to a virtual playlist
+    Dialog {
+        id: addToPlaylistDialog
+        title: qsTr("Add to Virtual Playlist")
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        standardButtons: Dialog.Close
+        width: Math.min(window.width - 32, 380)
+        height: Math.min(window.height - 96, 380)
+
+        onOpened: {
+            quickNewPlaylistField.text = ""
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 10
+
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Track: %1").arg(window.pendingAddTrackTitle)
+                color: "#93C5FD"
+                font.pixelSize: 12
+                elide: Text.ElideRight
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                TextField {
+                    id: quickNewPlaylistField
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("Or create new playlist...")
+                }
+
+                Button {
+                    text: qsTr("Create & Add")
+                    enabled: quickNewPlaylistField.text.trim().length > 0
+                    onClicked: {
+                        var newId = player.createPlaylist(quickNewPlaylistField.text.trim())
+                        if (newId && newId.length > 0) {
+                            player.addTrackToPlaylist(newId, window.pendingAddTrackId)
+                            window.refreshPlaylistsModel()
+                            addToPlaylistDialog.close()
+                        }
+                    }
+                }
+            }
+
+            ListView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                spacing: 4
+                model: window.playlistsModel
+                ScrollBar.vertical: ScrollBar {}
+
+                delegate: ItemDelegate {
+                    required property var modelData
+                    width: ListView.view.width
+                    text: qsTr("%1 (%2 tracks)").arg(modelData.name).arg(modelData.trackCount)
+                    onClicked: {
+                        player.addTrackToPlaylist(modelData.id, window.pendingAddTrackId)
+                        window.refreshPlaylistsModel()
+                        addToPlaylistDialog.close()
+                    }
+                }
+            }
+        }
+    }
+
     Shortcut {
         sequence: "Space"
+        enabled: !(window.activeFocusItem instanceof TextInput)
         onActivated: {
             if (player.hasTrack) {
                 player.togglePlayback()
@@ -160,6 +318,14 @@ ApplicationWindow {
     Shortcut {
         sequences: [StandardKey.Open]
         onActivated: fileDialog.open()
+    }
+
+    Shortcut {
+        sequences: [StandardKey.Find]
+        onActivated: {
+            window.activeTab = 2
+            searchView.focusInput()
+        }
     }
 
     DropArea {
@@ -540,105 +706,131 @@ ApplicationWindow {
                             model: window.songsModel
                             ScrollBar.vertical: ScrollBar {}
 
-                            delegate: Rectangle {
-                                required property var modelData
-                                width: ListView.view.width
-                                height: 56
-                                radius: 8
-                                readonly property bool isCurrent: player.currentFilePath === modelData.absolutePath
-                                color: isCurrent ? "#1E293B" : (songMouse.containsMouse ? "#1A1D26" : "#15171E")
-                                border.color: isCurrent ? "#3B82F6" : "transparent"
-                                border.width: 1
+                        delegate: Rectangle {
+                            required property int index
+                            required property var modelData
+                            width: ListView.view.width
+                            height: 56
+                            radius: 8
+                            readonly property bool isCurrent: player.currentFilePath === modelData.absolutePath
+                            color: isCurrent ? "#1E293B" : (songMouse.containsMouse ? "#1A1D26" : "#15171E")
+                            border.color: isCurrent ? "#3B82F6" : "transparent"
+                            border.width: 1
 
-                                MouseArea {
-                                    id: songMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: player.playLibraryTrack(modelData.absolutePath)
-                                }
+                            MouseArea {
+                                id: songMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: window.playFilteredSongsAt(index)
+                            }
 
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 10
-                                    anchors.rightMargin: 12
-                                    spacing: 12
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 8
+                                spacing: 10
 
-                                    // Artwork thumbnail
-                                    Rectangle {
-                                        Layout.preferredWidth: 40
-                                        Layout.preferredHeight: 40
-                                        radius: 6
-                                        color: "#222634"
-                                        clip: true
+                                // Artwork thumbnail
+                                Rectangle {
+                                    Layout.preferredWidth: 40
+                                    Layout.preferredHeight: 40
+                                    radius: 6
+                                    color: "#222634"
+                                    clip: true
 
-                                        Image {
-                                            anchors.fill: parent
-                                            source: modelData.artworkUrl || ""
-                                            fillMode: Image.PreserveAspectCrop
-                                            asynchronous: true
-                                            cache: true
-                                            visible: status === Image.Ready
-                                        }
-
-                                        Label {
-                                            anchors.centerIn: parent
-                                            visible: !modelData.artworkUrl || modelData.artworkUrl.length === 0
-                                            text: "♪"
-                                            color: "#6B7280"
-                                            font.pixelSize: 18
-                                        }
-                                    }
-
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 2
-
-                                        Label {
-                                            Layout.fillWidth: true
-                                            text: modelData.title
-                                            color: isCurrent ? "#93C5FD" : "#F9FAFB"
-                                            font.pixelSize: 14
-                                            font.weight: isCurrent ? Font.DemiBold : Font.Medium
-                                            elide: Text.ElideRight
-                                        }
-
-                                        Label {
-                                            Layout.fillWidth: true
-                                            text: qsTr("%1 • %2").arg(modelData.artist).arg(modelData.album)
-                                            color: "#9CA3AF"
-                                            font.pixelSize: 12
-                                            elide: Text.ElideRight
-                                        }
-                                    }
-
-                                    Rectangle {
-                                        visible: !window.isCompact
-                                        radius: 4
-                                        color: "#232736"
-                                        implicitWidth: fmtLbl.implicitWidth + 12
-                                        implicitHeight: fmtLbl.implicitHeight + 6
-
-                                        Label {
-                                            id: fmtLbl
-                                            anchors.centerIn: parent
-                                            text: modelData.format
-                                            color: "#93C5FD"
-                                            font.pixelSize: 11
-                                            font.weight: Font.Medium
-                                        }
+                                    Image {
+                                        anchors.fill: parent
+                                        source: modelData.artworkUrl || ""
+                                        fillMode: Image.PreserveAspectCrop
+                                        asynchronous: true
+                                        cache: true
+                                        visible: status === Image.Ready
                                     }
 
                                     Label {
-                                        text: window.formatTime(modelData.durationSecs)
-                                        color: "#9CA3AF"
-                                        font.pixelSize: 12
-                                        font.family: "monospace"
-                                        horizontalAlignment: Text.AlignRight
-                                        Layout.preferredWidth: 44
+                                        anchors.centerIn: parent
+                                        visible: !modelData.artworkUrl || modelData.artworkUrl.length === 0
+                                        text: "♪"
+                                        color: "#6B7280"
+                                        font.pixelSize: 18
                                     }
                                 }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: modelData.title
+                                        color: isCurrent ? "#93C5FD" : "#F9FAFB"
+                                        font.pixelSize: 14
+                                        font.weight: isCurrent ? Font.DemiBold : Font.Medium
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: qsTr("%1 • %2").arg(modelData.artist).arg(modelData.album)
+                                        color: "#9CA3AF"
+                                        font.pixelSize: 12
+                                        elide: Text.ElideRight
+                                    }
+                                }
+
+                                Rectangle {
+                                    visible: !window.isCompact
+                                    radius: 4
+                                    color: modelData.lossless ? "#1E3A5F" : "#232736"
+                                    implicitWidth: fmtLbl.implicitWidth + 12
+                                    implicitHeight: fmtLbl.implicitHeight + 6
+
+                                    Label {
+                                        id: fmtLbl
+                                        anchors.centerIn: parent
+                                        text: modelData.format
+                                        color: modelData.lossless ? "#60A5FA" : "#93C5FD"
+                                        font.pixelSize: 11
+                                        font.weight: Font.Medium
+                                    }
+                                }
+
+                                Label {
+                                    text: window.formatTime(modelData.durationSecs)
+                                    color: "#9CA3AF"
+                                    font.pixelSize: 12
+                                    font.family: "monospace"
+                                    horizontalAlignment: Text.AlignRight
+                                    Layout.preferredWidth: 44
+                                }
+
+                                ToolButton {
+                                    visible: !window.isCompact
+                                    text: "Next"
+                                    implicitHeight: 28
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Play Next")
+                                    onClicked: player.playNext(modelData.id)
+                                }
+
+                                ToolButton {
+                                    text: "+Q"
+                                    implicitHeight: 28
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Add to Up Next Queue")
+                                    onClicked: player.addToQueue(modelData.id)
+                                }
+
+                                ToolButton {
+                                    text: "+Pl"
+                                    implicitHeight: 28
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Add to Virtual Playlist")
+                                    onClicked: window.openAddTrackToPlaylistDialog(modelData.id, modelData.title)
+                                }
                             }
+                        }
                         }
 
                         // ALBUMS GRID VIEW
@@ -836,13 +1028,57 @@ ApplicationWindow {
                         }
                     }
 
-                    // Placeholder views for Milestone 3 (Playlists & Search)
-                    Label {
-                        visible: window.activeTab === 1 || window.activeTab === 2
-                        text: qsTr("Offline local music library powered by Rust + Qt Quick (CXX-Qt). Interactive virtual playlists, queue management, and instant search arrive in Milestone 3.")
-                        color: "#9CA3AF"
-                        wrapMode: Text.Wrap
+                    // Virtual Playlists Tab (Milestone 3)
+                    PlaylistsView {
+                        id: playlistsView
+                        visible: window.activeTab === 1
                         Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        player: player
+                        isCompact: window.isCompact
+                        playlistsModel: window.playlistsModel
+                        songsModel: window.songsModel
+                        formatTimeFn: window.formatTime
+
+                        onRequestRefreshPlaylists: window.refreshPlaylistsModel()
+                        onRequestImportM3u: importM3uDialog.open()
+                        onRequestExportM3u: function(playlistId, playlistName) {
+                            window.pendingExportPlaylistId = playlistId
+                            exportM3uDialog.open()
+                        }
+                    }
+
+                    // Instant Search Tab (Milestone 3)
+                    SearchView {
+                        id: searchView
+                        visible: window.activeTab === 2
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        player: player
+                        isCompact: window.isCompact
+                        formatTimeFn: window.formatTime
+
+                        onOpenArtist: function(artist) {
+                            window.selectedArtistFilter = artist
+                            window.selectedAlbumFilter = ""
+                            window.librarySubTab = 0
+                            window.activeTab = 0
+                            window.refreshLibraryModels()
+                        }
+                        onOpenAlbum: function(album) {
+                            window.selectedArtistFilter = ""
+                            window.selectedAlbumFilter = album
+                            window.librarySubTab = 0
+                            window.activeTab = 0
+                            window.refreshLibraryModels()
+                        }
+                        onOpenPlaylist: function(playlistId) {
+                            window.activeTab = 1
+                            playlistsView.selectPlaylist(playlistId)
+                        }
+                        onRequestAddTrackToPlaylist: function(trackId, trackTitle) {
+                            window.openAddTrackToPlaylistDialog(trackId, trackTitle)
+                        }
                     }
 
                     // Quick EQ preset selector on the Equalizer tab
@@ -863,10 +1099,21 @@ ApplicationWindow {
                     }
 
                     Item {
-                        visible: window.activeTab !== 0
+                        visible: window.activeTab === 3
                         Layout.fillHeight: true
                     }
                 }
+            }
+
+            // Interactive Playback Queue side panel (desktop)
+            QueuePanel {
+                visible: window.showQueuePanel && !window.isCompact
+                Layout.preferredWidth: 320
+                Layout.fillHeight: true
+                player: player
+                queueState: window.queueState
+                formatTimeFn: window.formatTime
+                onCloseRequested: window.showQueuePanel = false
             }
         }
 
@@ -1068,13 +1315,34 @@ ApplicationWindow {
                     Button {
                         visible: !window.isCompact
                         text: qsTr("Shuffle: %1").arg(player.shuffleMode)
+                        highlighted: player.shuffleMode !== "Off"
                         onClicked: player.cycleShuffleMode()
                     }
 
                     Button {
-                        text: qsTr("Stop")
-                        enabled: player.hasTrack && player.playbackState !== "Stopped"
-                        onClicked: player.stop()
+                        visible: !window.isCompact
+                        text: qsTr("Repeat: %1").arg(player.repeatMode)
+                        highlighted: player.repeatMode !== "Off"
+                        onClicked: player.cycleRepeatMode()
+                    }
+
+                    Button {
+                        text: player.queueCount > 0 ? qsTr("Queue (%1)").arg(player.queueCount) : qsTr("Queue")
+                        highlighted: window.showQueuePanel
+                        onClicked: {
+                            window.showQueuePanel = !window.showQueuePanel
+                            if (window.showQueuePanel) {
+                                window.refreshQueueState()
+                            }
+                        }
+                    }
+
+                    Button {
+                        text: "⏮"
+                        enabled: player.canGoPrevious || player.hasTrack
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Previous Track")
+                        onClicked: player.previousTrack()
                     }
 
                     Button {
@@ -1082,6 +1350,21 @@ ApplicationWindow {
                         highlighted: true
                         enabled: player.hasTrack
                         onClicked: player.togglePlayback()
+                    }
+
+                    Button {
+                        text: "⏭"
+                        enabled: player.canGoNext
+                        ToolTip.visible: hovered
+                        ToolTip.text: qsTr("Next Track")
+                        onClicked: player.nextTrack()
+                    }
+
+                    Button {
+                        visible: !window.isCompact
+                        text: qsTr("Stop")
+                        enabled: player.hasTrack && player.playbackState !== "Stopped"
+                        onClicked: player.stop()
                     }
                 }
             }
@@ -1111,6 +1394,28 @@ ApplicationWindow {
                     }
                 }
             }
+        }
+    }
+
+    // Compact / mobile overlay drawer for interactive Playback Queue
+    Drawer {
+        id: compactQueueDrawer
+        edge: Qt.RightEdge
+        width: Math.min(window.width * 0.9, 340)
+        height: window.height
+        visible: window.isCompact && window.showQueuePanel
+        onClosed: {
+            if (window.isCompact) {
+                window.showQueuePanel = false
+            }
+        }
+
+        QueuePanel {
+            anchors.fill: parent
+            player: player
+            queueState: window.queueState
+            formatTimeFn: window.formatTime
+            onCloseRequested: window.showQueuePanel = false
         }
     }
 }

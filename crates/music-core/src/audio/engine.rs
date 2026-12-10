@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -54,6 +54,7 @@ pub struct PlaybackSnapshot {
     pub playback_speed: f64,
     pub track_info: Option<TrackAudioInfo>,
     pub last_error: Option<String>,
+    pub eof_reached: bool,
 }
 
 enum EngineCommand {
@@ -93,6 +94,7 @@ pub struct AudioEngine {
     cmd_tx: mpsc::Sender<EngineCommand>,
     atomics: Arc<SharedOutputAtomics>,
     state_atomic: Arc<AtomicU8>,
+    eof_atomic: Arc<AtomicBool>,
     metadata: Arc<Mutex<SharedEngineMetadata>>,
     worker: Option<JoinHandle<()>>,
 }
@@ -124,6 +126,7 @@ impl AudioEngine {
     ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let state_atomic = Arc::new(AtomicU8::new(PlaybackState::Stopped as u8));
+        let eof_atomic = Arc::new(AtomicBool::new(false));
         let metadata = Arc::new(Mutex::new(SharedEngineMetadata {
             track_info: None,
             last_error: None,
@@ -131,6 +134,7 @@ impl AudioEngine {
 
         let worker_atomics = Arc::clone(&atomics);
         let worker_state = Arc::clone(&state_atomic);
+        let worker_eof = Arc::clone(&eof_atomic);
         let worker_metadata = Arc::clone(&metadata);
 
         let worker = thread::Builder::new()
@@ -141,6 +145,7 @@ impl AudioEngine {
                     prod,
                     worker_atomics,
                     worker_state,
+                    worker_eof,
                     worker_metadata,
                 );
                 runner.run(cmd_rx);
@@ -151,6 +156,7 @@ impl AudioEngine {
             cmd_tx,
             atomics,
             state_atomic,
+            eof_atomic,
             metadata,
             worker: Some(worker),
         }
@@ -286,6 +292,8 @@ impl AudioEngine {
             position_secs = position_secs.clamp(0.0, duration_secs);
         }
 
+        let eof_reached = self.eof_atomic.load(Ordering::Acquire);
+
         PlaybackSnapshot {
             state,
             position_secs,
@@ -294,6 +302,7 @@ impl AudioEngine {
             playback_speed,
             track_info,
             last_error,
+            eof_reached,
         }
     }
 }
@@ -312,6 +321,7 @@ struct AudioWorker {
     prod: HeapProd<AudioChunk>,
     atomics: Arc<SharedOutputAtomics>,
     state_atomic: Arc<AtomicU8>,
+    eof_atomic: Arc<AtomicBool>,
     metadata: Arc<Mutex<SharedEngineMetadata>>,
     state: PlaybackState,
     decoder: Option<AudioDecoder>,
@@ -330,6 +340,7 @@ impl AudioWorker {
         prod: HeapProd<AudioChunk>,
         atomics: Arc<SharedOutputAtomics>,
         state_atomic: Arc<AtomicU8>,
+        eof_atomic: Arc<AtomicBool>,
         metadata: Arc<Mutex<SharedEngineMetadata>>,
     ) -> Self {
         let out_channels = sink.spec().channels.max(1);
@@ -338,6 +349,7 @@ impl AudioWorker {
             prod,
             atomics,
             state_atomic,
+            eof_atomic,
             metadata,
             state: PlaybackState::Stopped,
             decoder: None,
@@ -443,6 +455,11 @@ impl AudioWorker {
         true
     }
 
+    fn set_eof_reached(&mut self, value: bool) {
+        self.eof_reached = value;
+        self.eof_atomic.store(value, Ordering::Release);
+    }
+
     fn set_state(&mut self, next: PlaybackState) {
         self.state = next;
         self.state_atomic.store(next as u8, Ordering::Release);
@@ -476,7 +493,7 @@ impl AudioWorker {
                 self.decoder = Some(decoder);
                 self.resampler.reset(0);
                 self.decoder_eof = false;
-                self.eof_reached = false;
+                self.set_eof_reached(false);
                 self.atomics
                     .played_source_frame
                     .store(0, Ordering::Release);
@@ -510,7 +527,7 @@ impl AudioWorker {
             self.bump_epoch();
             self.resampler.reset(0);
             self.decoder_eof = false;
-            self.eof_reached = false;
+            self.set_eof_reached(false);
             self.atomics.played_source_frame.store(0, Ordering::Release);
         }
 
@@ -539,7 +556,7 @@ impl AudioWorker {
         self.bump_epoch();
         self.resampler.reset(0);
         self.decoder_eof = false;
-        self.eof_reached = false;
+        self.set_eof_reached(false);
         self.atomics.played_source_frame.store(0, Ordering::Release);
 
         if let Some(decoder) = self.decoder.as_mut() {
@@ -561,7 +578,7 @@ impl AudioWorker {
         self.bump_epoch();
         self.resampler.reset(target_frame);
         self.decoder_eof = false;
-        self.eof_reached = false;
+        self.set_eof_reached(false);
         self.atomics
             .played_source_frame
             .store(target_frame, Ordering::Release);
@@ -730,7 +747,7 @@ impl AudioWorker {
                     .played_source_frame
                     .store(total_frames, Ordering::Release);
             }
-            self.eof_reached = true;
+            self.set_eof_reached(true);
             self.set_state(PlaybackState::Stopped);
         }
     }

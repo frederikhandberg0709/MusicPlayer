@@ -949,6 +949,7 @@ dependencies = [
  "music-core",
  "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]
