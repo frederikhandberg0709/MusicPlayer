@@ -1223,7 +1223,13 @@ ApplicationWindow {
                             cellWidth: window.isCompact ? Math.floor(width / 2) : Math.floor(width / Math.max(1, Math.floor(width / 196)))
                             cellHeight: cellWidth + 64
                             model: window.albumsModel
-                            ScrollBar.vertical: ScrollBar {}
+                            boundsBehavior: Flickable.StopAtBounds
+                            Component.onCompleted: ScrollPhysics.installOverscrollFilter(albumsGrid)
+                            ScrollBar.vertical: OverlayScrollBar {
+                                policy: albumsGrid.contentHeight + albumsGrid.topMargin + albumsGrid.bottomMargin > albumsGrid.height + 0.5
+                                    ? ScrollBar.AsNeeded
+                                    : ScrollBar.AlwaysOff
+                            }
 
                             Accessible.role: Accessible.List
                             Accessible.name: qsTr("Albums grid, %1 albums").arg(window.albumsModel.length)
