@@ -83,9 +83,8 @@ Item {
         popupType: Popup.Native
         property var contextPlaylist: null
 
-        onClosed: {
-            contextPlaylist = null
-        }
+        // Keep the context values after closing: native (macOS) menus emit `closed`
+        // before `triggered`, so resetting them here would make the action see stale -1/null.
 
         MenuItem {
             text: qsTr("Play")
@@ -148,9 +147,8 @@ Item {
         property int contextIndex: -1
         property var contextTrack: null
 
-        onClosed: {
-            contextIndex = -1
-        }
+        // Keep the context values after closing: native (macOS) menus emit `closed`
+        // before `triggered`, so resetting them here would make the action see stale -1/null.
 
         MenuItem {
             text: qsTr("Play")
