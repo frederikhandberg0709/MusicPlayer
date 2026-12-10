@@ -158,32 +158,9 @@ ColumnLayout {
         }
     }
 
-    // "Now playing" eyebrow with bouncing bars
-    RowLayout {
-        Layout.fillWidth: true
-        Layout.topMargin: 16
-        spacing: 6
-        visible: root.player.hasTrack
-
-        EqBars {
-            Layout.preferredWidth: 11
-            Layout.preferredHeight: 9
-            color: root.theme.accentBright
-            running: root.player.playing
-        }
-
-        Label {
-            text: root.player.playing ? qsTr("NOW PLAYING") : qsTr("PAUSED")
-            color: root.theme.accentBright
-            font.pixelSize: 10
-            font.weight: Font.Bold
-            font.letterSpacing: 1.2
-        }
-    }
-
     Label {
         Layout.fillWidth: true
-        Layout.topMargin: root.player.hasTrack ? 6 : 16
+        Layout.topMargin: 16
         text: root.player.hasTrack ? root.player.currentTitle : qsTr("Nothing playing")
         color: root.theme.textPrimary
         font.pixelSize: 17
