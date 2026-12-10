@@ -31,7 +31,6 @@ Item {
     property real _grabY: 0        // where the row was grabbed, from its top
     property real _pointerY: 0     // pointer y in view coordinates
     property int _savedCurrentIndex: -1
-    property bool _committing: false
 
     // -1 / +1 when the row at `index` slides up / down to make room, else 0.
     function shiftFor(index) {
@@ -91,19 +90,28 @@ Item {
         var f = from
         var t = to
         var keepY = view.contentY
-        _committing = true
+        // Clear the drag before the model is rebuilt: rows created while it is still
+        // active would start out shifted and then visibly slide back into place.
+        _clear()
         if (f !== t)
             moveRequested(f, t)
-        _committing = false
-        _reset(keepY)
+        _restoreView(keepY)
     }
 
     function _reset(keepY) {
+        _clear()
+        _restoreView(keepY)
+    }
+
+    function _clear() {
         settleAnimation.stop()
         from = -1
         to = -1
         item = null
         settling = false
+    }
+
+    function _restoreView(keepY) {
         // Restoring the current index can scroll the view, and rebuilding the model
         // resets it, so put the scroll position back afterwards.
         view.currentIndex = Math.min(_savedCurrentIndex, view.count - 1)
@@ -126,7 +134,7 @@ Item {
         function onContentYChanged() { reorder._reposition() }
         // The rows were rebuilt underneath the drag (e.g. an external refresh): drop it.
         function onModelChanged() {
-            if (reorder.active && !reorder._committing)
+            if (reorder.active)
                 reorder._reset(reorder.view.contentY)
         }
     }
