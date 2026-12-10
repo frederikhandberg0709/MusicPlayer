@@ -4,12 +4,18 @@
 //! virtual playlists with JSON and M3U/M3U8 support, 10-band EQ profiles,
 //! playback queue & smart shuffle, and in-memory search).
 
+pub mod audio;
 pub mod eq;
 pub mod playlist;
 pub mod queue;
 pub mod search;
 pub mod track;
 
+pub use audio::{
+    AudioDecoder, AudioEngine, AudioError, DecodedPacket, HeadlessSinkHandle, OutputSpec,
+    PlaybackSnapshot, PlaybackState, StreamingResampler, TrackAudioInfo, MAX_PLAYBACK_SPEED,
+    MIN_PLAYBACK_SPEED,
+};
 pub use eq::{EqBand, EqProfile, TEN_BAND_FREQUENCIES_HZ};
 pub use playlist::{Playlist, PlaylistTrackRef};
 pub use queue::{PlaybackQueue, ShuffleMode};

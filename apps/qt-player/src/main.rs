@@ -11,6 +11,12 @@ use std::{
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 
 fn main() -> ExitCode {
+    if let Some(arg) = std::env::args().nth(1) {
+        if !arg.starts_with('-') {
+            player_bridge::set_initial_file_arg(arg);
+        }
+    }
+
     let mut app = QGuiApplication::new();
     app.pin_mut()
         .set_application_name(&QString::from("MusicPlayer"));
