@@ -637,7 +637,9 @@ ApplicationWindow {
 
                     Label {
                         text: player.libraryScanning
-                              ? qsTr("Scanning library...")
+                              ? (player.libraryScanTotal > 0
+                                 ? qsTr("Scanning %1 / %2...").arg(player.libraryScanProcessed).arg(player.libraryScanTotal)
+                                 : qsTr("Scanning library..."))
                               : qsTr("%1 songs • %2 albums").arg(player.libraryTrackCount).arg(player.libraryAlbumCount)
                         color: player.libraryScanning ? theme.accentBright : theme.textSecondary
                         font.pixelSize: 12
@@ -692,7 +694,14 @@ ApplicationWindow {
                             Label {
                                 visible: window.activeTab === 0
                                 text: player.libraryScanning
-                                      ? qsTr("Scanning watched folders in background...")
+                                      ? (player.libraryScanTotal > 0
+                                         ? qsTr("Scanning (%1 / %2 files) • %3 songs • %4 albums • %5 artists")
+                                               .arg(player.libraryScanProcessed)
+                                               .arg(player.libraryScanTotal)
+                                               .arg(player.libraryTrackCount)
+                                               .arg(player.libraryAlbumCount)
+                                               .arg(player.libraryArtistCount)
+                                         : qsTr("Scanning watched folders in background..."))
                                       : qsTr("%1 songs • %2 albums • %3 artists")
                                             .arg(player.libraryTrackCount)
                                             .arg(player.libraryAlbumCount)
@@ -944,7 +953,11 @@ ApplicationWindow {
                                 Label {
                                     Layout.alignment: Qt.AlignHCenter
                                     text: player.libraryScanning
-                                          ? qsTr("Scanning your music library...")
+                                          ? (player.libraryScanTotal > 0
+                                             ? qsTr("Scanning your music library (%1 / %2 files)...")
+                                                   .arg(player.libraryScanProcessed)
+                                                   .arg(player.libraryScanTotal)
+                                             : qsTr("Scanning your music library..."))
                                           : qsTr("Your local music library is empty")
                                     color: theme.textPrimary
                                     font.pixelSize: 18

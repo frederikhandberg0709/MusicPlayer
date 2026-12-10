@@ -200,6 +200,8 @@ mod ffi {
         #[qproperty(i32, playlists_revision, cxx_name = "playlistsRevision")]
         #[qproperty(QString, error_message, cxx_name = "errorMessage")]
         #[qproperty(bool, library_scanning, cxx_name = "libraryScanning")]
+        #[qproperty(i32, library_scan_processed, cxx_name = "libraryScanProcessed")]
+        #[qproperty(i32, library_scan_total, cxx_name = "libraryScanTotal")]
         #[qproperty(i32, library_track_count, cxx_name = "libraryTrackCount")]
         #[qproperty(i32, library_album_count, cxx_name = "libraryAlbumCount")]
         #[qproperty(i32, library_artist_count, cxx_name = "libraryArtistCount")]
@@ -544,6 +546,8 @@ pub struct PlayerControllerRust {
     playlists_revision: i32,
     error_message: QString,
     library_scanning: bool,
+    library_scan_processed: i32,
+    library_scan_total: i32,
     library_track_count: i32,
     library_album_count: i32,
     library_artist_count: i32,
@@ -698,6 +702,8 @@ impl PlayerControllerRust {
             playlists_revision: pl_rev as i32,
             error_message: QString::from(startup_error.as_str()),
             library_scanning: scanning,
+            library_scan_processed: 0,
+            library_scan_total: 0,
             library_track_count: track_count,
             library_album_count: album_count,
             library_artist_count: artist_count,
@@ -1129,13 +1135,25 @@ impl ffi::PlayerController {
         }
 
         // Poll library worker atomics lock-free; only fetch snapshots when revisions change.
-        let lib_poll = self
-            .library
-            .as_ref()
-            .map(|svc| (svc.is_scanning(), svc.revision(), svc.playlists_revision()));
-        if let Some((scanning, rev, pl_rev)) = lib_poll {
+        let lib_poll = self.library.as_ref().map(|svc| {
+            let (processed, total) = svc.scan_progress();
+            (
+                svc.is_scanning(),
+                processed as i32,
+                total as i32,
+                svc.revision(),
+                svc.playlists_revision(),
+            )
+        });
+        if let Some((scanning, scan_processed, scan_total, rev, pl_rev)) = lib_poll {
             if *self.library_scanning() != scanning {
                 self.as_mut().set_library_scanning(scanning);
+            }
+            if *self.library_scan_processed() != scan_processed {
+                self.as_mut().set_library_scan_processed(scan_processed);
+            }
+            if *self.library_scan_total() != scan_total {
+                self.as_mut().set_library_scan_total(scan_total);
             }
             if rev != self.last_library_revision {
                 let maybe_snap = self.library.as_ref().map(|svc| svc.snapshot());

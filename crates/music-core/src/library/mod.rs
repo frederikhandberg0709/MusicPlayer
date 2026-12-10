@@ -13,7 +13,10 @@ pub use metadata::{
     extract_track_metadata, fallback_title_from_path, ArtworkCache, CachedArtwork,
     EmbeddedArtwork, ExtractedMetadata, ARTWORK_THUMBNAIL_SIZE,
 };
-pub use scanner::{index_single_file, scan_all_folders, scan_folder_incremental, ScanStats};
+pub use scanner::{
+    index_single_file, scan_all_folders, scan_folder_incremental,
+    scan_folder_incremental_with_progress, ScanOutcome, ScanProgress, ScanStats,
+};
 pub use service::{LibraryService, LibrarySnapshot};
 pub use storage::{
     summarize_albums, summarize_artists, AlbumSummary, AppSettings, ArtistSummary, IndexedTrack,

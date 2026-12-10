@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -9,7 +9,9 @@ use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use uuid::Uuid;
 use walkdir::WalkDir;
 
-use crate::library::scanner::{index_single_file, scan_all_folders, scan_folder_incremental, ScanStats};
+use crate::library::scanner::{
+    index_single_file, scan_folder_incremental_with_progress, ScanProgress, ScanStats,
+};
 use crate::library::storage::{
     canonicalize_or_normalize, summarize_albums, summarize_artists, AlbumSummary, AppSettings,
     ArtistSummary, IndexedTrack, LibraryStore, StoragePaths,
@@ -21,12 +23,15 @@ use crate::track::{AudioFormat, TrackFingerprint};
 
 const WATCH_DEBOUNCE_MS: u64 = 150;
 const WATCH_MAX_DELAY_MS: u64 = 600;
+const LIVE_PUBLISH_INTERVAL_MS: u64 = 200;
 
 /// Immutable UI-facing snapshot of the indexed library catalog.
 #[derive(Debug, Clone)]
 pub struct LibrarySnapshot {
     pub revision: u64,
     pub scanning: bool,
+    pub scan_processed: usize,
+    pub scan_total: usize,
     pub watched_folders: Vec<PathBuf>,
     pub tracks: Vec<IndexedTrack>,
     pub albums: Vec<AlbumSummary>,
@@ -70,6 +75,10 @@ pub struct LibraryService {
     revision: Arc<AtomicU64>,
     playlists_revision: Arc<AtomicU64>,
     scanning: Arc<AtomicBool>,
+    scan_processed: Arc<AtomicUsize>,
+    scan_total: Arc<AtomicUsize>,
+    interrupt_epoch: Arc<AtomicU64>,
+    shutdown: Arc<AtomicBool>,
     snapshot: Arc<RwLock<LibrarySnapshot>>,
     settings: Arc<RwLock<AppSettings>>,
     playlists: Arc<RwLock<Vec<Playlist>>>,
@@ -92,6 +101,8 @@ impl LibraryService {
         let initial_snapshot = LibrarySnapshot {
             revision: 1,
             scanning: !watched_folders.is_empty(),
+            scan_processed: 0,
+            scan_total: 0,
             watched_folders: watched_folders.clone(),
             tracks,
             albums,
@@ -103,6 +114,10 @@ impl LibraryService {
         let revision = Arc::new(AtomicU64::new(1));
         let playlists_revision = Arc::new(AtomicU64::new(1));
         let scanning = Arc::new(AtomicBool::new(!watched_folders.is_empty()));
+        let scan_processed = Arc::new(AtomicUsize::new(0));
+        let scan_total = Arc::new(AtomicUsize::new(0));
+        let interrupt_epoch = Arc::new(AtomicU64::new(0));
+        let shutdown = Arc::new(AtomicBool::new(false));
         let snapshot = Arc::new(RwLock::new(initial_snapshot));
         let settings_lock = Arc::new(RwLock::new(settings));
         let playlists_lock = Arc::new(RwLock::new(playlists));
@@ -113,6 +128,10 @@ impl LibraryService {
         let worker_rev = Arc::clone(&revision);
         let worker_pl_rev = Arc::clone(&playlists_revision);
         let worker_scan = Arc::clone(&scanning);
+        let worker_scan_processed = Arc::clone(&scan_processed);
+        let worker_scan_total = Arc::clone(&scan_total);
+        let worker_interrupt = Arc::clone(&interrupt_epoch);
+        let worker_shutdown = Arc::clone(&shutdown);
         let worker_snap = Arc::clone(&snapshot);
         let worker_settings = Arc::clone(&settings_lock);
         let worker_playlists = Arc::clone(&playlists_lock);
@@ -126,6 +145,10 @@ impl LibraryService {
                     worker_rev,
                     worker_pl_rev,
                     worker_scan,
+                    worker_scan_processed,
+                    worker_scan_total,
+                    worker_interrupt,
+                    worker_shutdown,
                     worker_snap,
                     worker_settings,
                     worker_playlists,
@@ -134,7 +157,7 @@ impl LibraryService {
                 // Trigger an off-thread incremental reconciliation scan on startup so
                 // offline edits/moves/deletes are detected without blocking UI startup.
                 if !watched_folders.is_empty() {
-                    let _ = runner.run_rescan_all();
+                    let _ = runner.run_rescan_all(true);
                 } else {
                     runner.set_scanning(false);
                 }
@@ -147,6 +170,10 @@ impl LibraryService {
             revision,
             playlists_revision,
             scanning,
+            scan_processed,
+            scan_total,
+            interrupt_epoch,
+            shutdown,
             snapshot,
             settings: settings_lock,
             playlists: playlists_lock,
@@ -164,6 +191,14 @@ impl LibraryService {
 
     pub fn is_scanning(&self) -> bool {
         self.scanning.load(Ordering::Acquire)
+    }
+
+    /// Returns lock-free `(processed_files, total_files)` progress for the active scan.
+    pub fn scan_progress(&self) -> (usize, usize) {
+        (
+            self.scan_processed.load(Ordering::Acquire),
+            self.scan_total.load(Ordering::Acquire),
+        )
     }
 
     pub fn snapshot(&self) -> LibrarySnapshot {
@@ -189,6 +224,7 @@ impl LibraryService {
 
     /// Registers a folder, starts watching it, and queues an asynchronous background scan.
     pub fn add_folder_async(&self, path: PathBuf) -> Result<(), LibraryError> {
+        self.interrupt_epoch.fetch_add(1, Ordering::AcqRel);
         self.cmd_tx
             .send(LibraryCommand::AddFolder { path, reply: None })
             .map_err(|_| LibraryError::ServiceStopped)
@@ -196,6 +232,7 @@ impl LibraryService {
 
     /// Registers a folder, starts watching it, and waits for the initial scan to finish (great for tests).
     pub fn add_folder_blocking(&self, path: PathBuf) -> Result<ScanStats, LibraryError> {
+        self.interrupt_epoch.fetch_add(1, Ordering::AcqRel);
         let (tx, rx) = mpsc::channel();
         self.cmd_tx
             .send(LibraryCommand::AddFolder {
@@ -208,6 +245,7 @@ impl LibraryService {
 
     /// Removes a watched folder and its indexed tracks asynchronously.
     pub fn remove_folder_async(&self, path: PathBuf) -> Result<(), LibraryError> {
+        self.interrupt_epoch.fetch_add(1, Ordering::AcqRel);
         self.cmd_tx
             .send(LibraryCommand::RemoveFolder { path, reply: None })
             .map_err(|_| LibraryError::ServiceStopped)
@@ -215,6 +253,7 @@ impl LibraryService {
 
     /// Removes a watched folder and waits for completion.
     pub fn remove_folder_blocking(&self, path: PathBuf) -> Result<usize, LibraryError> {
+        self.interrupt_epoch.fetch_add(1, Ordering::AcqRel);
         let (tx, rx) = mpsc::channel();
         self.cmd_tx
             .send(LibraryCommand::RemoveFolder {
@@ -227,6 +266,7 @@ impl LibraryService {
 
     /// Triggers an asynchronous incremental rescan of all watched folders.
     pub fn rescan_async(&self) -> Result<(), LibraryError> {
+        self.interrupt_epoch.fetch_add(1, Ordering::AcqRel);
         self.cmd_tx
             .send(LibraryCommand::RescanAll { reply: None })
             .map_err(|_| LibraryError::ServiceStopped)
@@ -234,6 +274,7 @@ impl LibraryService {
 
     /// Runs an incremental rescan of all watched folders and waits for stats.
     pub fn rescan_blocking(&self) -> Result<ScanStats, LibraryError> {
+        self.interrupt_epoch.fetch_add(1, Ordering::AcqRel);
         let (tx, rx) = mpsc::channel();
         self.cmd_tx
             .send(LibraryCommand::RescanAll { reply: Some(tx) })
@@ -506,6 +547,8 @@ impl LibraryService {
 
 impl Drop for LibraryService {
     fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        self.interrupt_epoch.fetch_add(1, Ordering::AcqRel);
         let _ = self.cmd_tx.send(LibraryCommand::Shutdown);
         if let Some(handle) = self.worker.take() {
             let _ = handle.join();
@@ -520,6 +563,10 @@ struct LibraryWorker {
     revision: Arc<AtomicU64>,
     playlists_revision: Arc<AtomicU64>,
     scanning: Arc<AtomicBool>,
+    scan_processed: Arc<AtomicUsize>,
+    scan_total: Arc<AtomicUsize>,
+    interrupt_epoch: Arc<AtomicU64>,
+    shutdown: Arc<AtomicBool>,
     snapshot: Arc<RwLock<LibrarySnapshot>>,
     settings: Arc<RwLock<AppSettings>>,
     playlists: Arc<RwLock<Vec<Playlist>>>,
@@ -527,15 +574,21 @@ struct LibraryWorker {
     first_event_at: Option<Instant>,
     last_event_at: Option<Instant>,
     last_error: Option<String>,
+    resume_rescan: bool,
 }
 
 impl LibraryWorker {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         store: LibraryStore,
         watch_tx: mpsc::Sender<LibraryCommand>,
         revision: Arc<AtomicU64>,
         playlists_revision: Arc<AtomicU64>,
         scanning: Arc<AtomicBool>,
+        scan_processed: Arc<AtomicUsize>,
+        scan_total: Arc<AtomicUsize>,
+        interrupt_epoch: Arc<AtomicU64>,
+        shutdown: Arc<AtomicBool>,
         snapshot: Arc<RwLock<LibrarySnapshot>>,
         settings: Arc<RwLock<AppSettings>>,
         playlists: Arc<RwLock<Vec<Playlist>>>,
@@ -559,6 +612,10 @@ impl LibraryWorker {
             revision,
             playlists_revision,
             scanning,
+            scan_processed,
+            scan_total,
+            interrupt_epoch,
+            shutdown,
             snapshot,
             settings,
             playlists,
@@ -566,6 +623,7 @@ impl LibraryWorker {
             first_event_at: None,
             last_event_at: None,
             last_error: None,
+            resume_rescan: false,
         }
     }
 
@@ -607,8 +665,48 @@ impl LibraryWorker {
         }
     }
 
+    fn set_scan_progress(&self, processed: usize, total: usize) {
+        self.scan_processed.store(processed, Ordering::Release);
+        self.scan_total.store(total, Ordering::Release);
+        if let Ok(mut guard) = self.snapshot.write() {
+            guard.scan_processed = processed;
+            guard.scan_total = total;
+        }
+    }
+
     fn run(&mut self, cmd_rx: mpsc::Receiver<LibraryCommand>) {
         loop {
+            if self.shutdown.load(Ordering::Acquire) {
+                return;
+            }
+
+            if self.resume_rescan {
+                match cmd_rx.try_recv() {
+                    Ok(cmd) => {
+                        if !self.handle_command(cmd) {
+                            return;
+                        }
+                        continue;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => return,
+                    Err(mpsc::TryRecvError::Empty) => {
+                        self.resume_rescan = false;
+                        let has_folders = self
+                            .store
+                            .watched_folders()
+                            .map(|f| !f.is_empty())
+                            .unwrap_or(false);
+                        if has_folders {
+                            let _ = self.run_rescan_all(true);
+                        } else {
+                            self.set_scan_progress(0, 0);
+                            self.set_scanning(false);
+                        }
+                        continue;
+                    }
+                }
+            }
+
             let timeout = self.next_debounce_timeout();
             let recv_result = match timeout {
                 Some(dur) => cmd_rx.recv_timeout(dur),
@@ -646,7 +744,8 @@ impl LibraryWorker {
     fn handle_command(&mut self, cmd: LibraryCommand) -> bool {
         match cmd {
             LibraryCommand::AddFolder { path, reply } => {
-                let res = self.handle_add_folder(&path);
+                let interruptible = reply.is_none();
+                let res = self.handle_add_folder(&path, interruptible);
                 if let Some(tx) = reply {
                     let _ = tx.send(res);
                 }
@@ -658,7 +757,8 @@ impl LibraryWorker {
                 }
             }
             LibraryCommand::RescanAll { reply } => {
-                let res = self.run_rescan_all();
+                let interruptible = reply.is_none();
+                let res = self.run_rescan_all(interruptible);
                 if let Some(tx) = reply {
                     let _ = tx.send(res);
                 }
@@ -705,7 +805,11 @@ impl LibraryWorker {
         true
     }
 
-    fn handle_add_folder(&mut self, path: &Path) -> Result<ScanStats, LibraryError> {
+    fn handle_add_folder(
+        &mut self,
+        path: &Path,
+        interruptible: bool,
+    ) -> Result<ScanStats, LibraryError> {
         if !path.is_dir() {
             let err = LibraryError::Io {
                 path: Some(path.to_path_buf()),
@@ -720,19 +824,85 @@ impl LibraryWorker {
         }
 
         self.set_scanning(true);
-        let canonical = self.store.add_watched_folder(path)?;
+        self.set_scan_progress(0, 0);
+        let canonical = match self.store.add_watched_folder(path) {
+            Ok(c) => c,
+            Err(err) => {
+                self.set_scanning(false);
+                self.last_error = Some(err.to_string());
+                self.publish_snapshot(None);
+                return Err(err);
+            }
+        };
         self.watch_root(&canonical);
-        let result = scan_folder_incremental(&canonical, &mut self.store);
-        self.set_scanning(false);
+        self.last_error = None;
+        // Publish immediately so the UI shows the newly added watched folder right away
+        // instead of staying at "Folders (0)" while a large folder is scanned.
+        self.publish_snapshot(None);
+
+        let epoch = self.interrupt_epoch.load(Ordering::Acquire);
+        let shutdown_ref = Arc::clone(&self.shutdown);
+        let interrupt_ref = Arc::clone(&self.interrupt_epoch);
+        let should_cancel = move || {
+            shutdown_ref.load(Ordering::Acquire)
+                || (interruptible && interrupt_ref.load(Ordering::Acquire) != epoch)
+        };
+
+        let rev_ref = Arc::clone(&self.revision);
+        let scan_ref = Arc::clone(&self.scanning);
+        let proc_ref = Arc::clone(&self.scan_processed);
+        let total_ref = Arc::clone(&self.scan_total);
+        let snap_ref = Arc::clone(&self.snapshot);
+        let settings_ref = Arc::clone(&self.settings);
+        let last_error = self.last_error.clone();
+        let mut last_live_publish: Option<Instant> = None;
+
+        let result = scan_folder_incremental_with_progress(
+            &canonical,
+            &mut self.store,
+            &should_cancel,
+            &mut |store, progress: ScanProgress, mutated: bool| {
+                proc_ref.store(progress.processed, Ordering::Release);
+                total_ref.store(progress.total, Ordering::Release);
+                let due = last_live_publish
+                    .map(|t| t.elapsed() >= Duration::from_millis(LIVE_PUBLISH_INTERVAL_MS))
+                    .unwrap_or(true);
+                if mutated && due {
+                    last_live_publish = Some(Instant::now());
+                    publish_snapshot_from_store(
+                        store,
+                        &rev_ref,
+                        &scan_ref,
+                        &proc_ref,
+                        &total_ref,
+                        &snap_ref,
+                        &settings_ref,
+                        None,
+                        &last_error,
+                    );
+                }
+            },
+        );
 
         match result {
-            Ok(stats) => {
+            Ok(outcome) => {
+                if outcome.cancelled {
+                    if !self.shutdown.load(Ordering::Acquire) {
+                        self.resume_rescan = true;
+                    }
+                    self.publish_snapshot(Some(outcome.stats));
+                    return Ok(outcome.stats);
+                }
+                self.set_scan_progress(0, 0);
+                self.set_scanning(false);
                 self.last_error = None;
                 self.relink_saved_playlists();
-                self.publish_snapshot(Some(stats));
-                Ok(stats)
+                self.publish_snapshot(Some(outcome.stats));
+                Ok(outcome.stats)
             }
             Err(err) => {
+                self.set_scan_progress(0, 0);
+                self.set_scanning(false);
                 self.last_error = Some(err.to_string());
                 self.publish_snapshot(None);
                 Err(err)
@@ -744,28 +914,114 @@ impl LibraryWorker {
         self.unwatch_root(path);
         let removed = self.store.remove_watched_folder(path)?;
         self.last_error = None;
+        let remaining_empty = self
+            .store
+            .watched_folders()
+            .map(|f| f.is_empty())
+            .unwrap_or(true);
+        if remaining_empty {
+            self.resume_rescan = false;
+            self.set_scan_progress(0, 0);
+            self.set_scanning(false);
+        }
         self.publish_snapshot(None);
         Ok(removed)
     }
 
-    fn run_rescan_all(&mut self) -> Result<ScanStats, LibraryError> {
-        self.set_scanning(true);
-        let result = scan_all_folders(&mut self.store);
-        self.set_scanning(false);
+    fn run_rescan_all(&mut self, interruptible: bool) -> Result<ScanStats, LibraryError> {
+        let folders = self.store.watched_folders()?;
+        if folders.is_empty() {
+            self.set_scan_progress(0, 0);
+            self.set_scanning(false);
+            self.publish_snapshot(Some(ScanStats::default()));
+            return Ok(ScanStats::default());
+        }
 
-        match result {
-            Ok(stats) => {
-                self.last_error = None;
-                self.relink_saved_playlists();
-                self.publish_snapshot(Some(stats));
-                Ok(stats)
+        self.set_scanning(true);
+        self.set_scan_progress(0, 0);
+
+        let epoch = self.interrupt_epoch.load(Ordering::Acquire);
+        let shutdown_ref = Arc::clone(&self.shutdown);
+        let interrupt_ref = Arc::clone(&self.interrupt_epoch);
+        let should_cancel = move || {
+            shutdown_ref.load(Ordering::Acquire)
+                || (interruptible && interrupt_ref.load(Ordering::Acquire) != epoch)
+        };
+
+        let rev_ref = Arc::clone(&self.revision);
+        let scan_ref = Arc::clone(&self.scanning);
+        let proc_ref = Arc::clone(&self.scan_processed);
+        let total_ref = Arc::clone(&self.scan_total);
+        let snap_ref = Arc::clone(&self.snapshot);
+        let settings_ref = Arc::clone(&self.settings);
+        let last_error = self.last_error.clone();
+
+        let mut total_stats = ScanStats::default();
+        let mut last_live_publish: Option<Instant> = None;
+
+        for folder in folders {
+            if should_cancel() {
+                if !self.shutdown.load(Ordering::Acquire) {
+                    self.resume_rescan = true;
+                }
+                self.publish_snapshot(Some(total_stats));
+                return Ok(total_stats);
             }
-            Err(err) => {
-                self.last_error = Some(err.to_string());
-                self.publish_snapshot(None);
-                Err(err)
+
+            let res = scan_folder_incremental_with_progress(
+                &folder,
+                &mut self.store,
+                &should_cancel,
+                &mut |store, progress: ScanProgress, mutated: bool| {
+                    proc_ref.store(progress.processed, Ordering::Release);
+                    total_ref.store(progress.total, Ordering::Release);
+                    let due = last_live_publish
+                        .map(|t| t.elapsed() >= Duration::from_millis(LIVE_PUBLISH_INTERVAL_MS))
+                        .unwrap_or(true);
+                    if mutated && due {
+                        last_live_publish = Some(Instant::now());
+                        publish_snapshot_from_store(
+                            store,
+                            &rev_ref,
+                            &scan_ref,
+                            &proc_ref,
+                            &total_ref,
+                            &snap_ref,
+                            &settings_ref,
+                            None,
+                            &last_error,
+                        );
+                    }
+                },
+            );
+
+            match res {
+                Ok(outcome) => {
+                    total_stats.merge(outcome.stats);
+                    if outcome.cancelled {
+                        if !self.shutdown.load(Ordering::Acquire) {
+                            self.resume_rescan = true;
+                        }
+                        self.publish_snapshot(Some(total_stats));
+                        return Ok(total_stats);
+                    }
+                }
+                Err(err) => {
+                    self.set_scan_progress(0, 0);
+                    self.set_scanning(false);
+                    self.last_error = Some(err.to_string());
+                    self.publish_snapshot(None);
+                    return Err(err);
+                }
             }
         }
+
+        self.set_scan_progress(0, 0);
+        self.set_scanning(false);
+        self.last_error = None;
+        self.relink_saved_playlists();
+        self.publish_snapshot(Some(total_stats));
+        Ok(total_stats)
     }
 
     fn flush_pending_fs_events(&mut self) {
@@ -922,29 +1178,58 @@ impl LibraryWorker {
     }
 
     fn publish_snapshot(&mut self, last_stats: Option<ScanStats>) {
-        let watched_folders = self.store.watched_folders().unwrap_or_default();
-        let tracks = self.store.all_tracks().unwrap_or_default();
-        let albums = summarize_albums(&tracks);
-        let artists = summarize_artists(&tracks);
-        let next_rev = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        let scanning = self.scanning.load(Ordering::Acquire);
+        publish_snapshot_from_store(
+            &self.store,
+            &self.revision,
+            &self.scanning,
+            &self.scan_processed,
+            &self.scan_total,
+            &self.snapshot,
+            &self.settings,
+            last_stats,
+            &self.last_error,
+        );
+    }
+}
 
-        if let Ok(mut guard) = self.snapshot.write() {
-            *guard = LibrarySnapshot {
-                revision: next_rev,
-                scanning,
-                watched_folders,
-                tracks,
-                albums,
-                artists,
-                last_stats: last_stats.or(guard.last_stats),
-                last_error: self.last_error.clone(),
-            };
-        }
-        if let Ok(updated_settings) = self.store.load_settings() {
-            if let Ok(mut guard) = self.settings.write() {
-                *guard = updated_settings;
-            }
+#[allow(clippy::too_many_arguments)]
+fn publish_snapshot_from_store(
+    store: &LibraryStore,
+    revision: &AtomicU64,
+    scanning: &AtomicBool,
+    scan_processed: &AtomicUsize,
+    scan_total: &AtomicUsize,
+    snapshot: &RwLock<LibrarySnapshot>,
+    settings: &RwLock<AppSettings>,
+    last_stats: Option<ScanStats>,
+    last_error: &Option<String>,
+) {
+    let watched_folders = store.watched_folders().unwrap_or_default();
+    let tracks = store.all_tracks().unwrap_or_default();
+    let albums = summarize_albums(&tracks);
+    let artists = summarize_artists(&tracks);
+    let next_rev = revision.fetch_add(1, Ordering::AcqRel) + 1;
+    let is_scanning = scanning.load(Ordering::Acquire);
+    let processed = scan_processed.load(Ordering::Acquire);
+    let total = scan_total.load(Ordering::Acquire);
+
+    if let Ok(mut guard) = snapshot.write() {
+        *guard = LibrarySnapshot {
+            revision: next_rev,
+            scanning: is_scanning,
+            scan_processed: processed,
+            scan_total: total,
+            watched_folders,
+            tracks,
+            albums,
+            artists,
+            last_stats: last_stats.or(guard.last_stats),
+            last_error: last_error.clone(),
+        };
+    }
+    if let Ok(updated_settings) = store.load_settings() {
+        if let Ok(mut guard) = settings.write() {
+            *guard = updated_settings;
         }
     }
 }

@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use image::imageops::FilterType;
 use image::ImageFormat;
@@ -11,6 +12,42 @@ use lofty::tag::{Accessor, ItemKey};
 use crate::audio::AudioDecoder;
 use crate::library::LibraryError;
 use crate::track::AudioFormat;
+
+static ARTWORK_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Returns true on macOS if `meta` refers to a dataless (cloud-only / evicted) FileProvider
+/// item (e.g., an undownloaded iCloud Drive file) whose contents are not present locally.
+#[cfg(target_os = "macos")]
+pub(crate) fn is_dataless_cloud_file(meta: &fs::Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    const SF_DATALESS: u32 = 0x4000_0000;
+    (meta.st_flags() & SF_DATALESS) != 0
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn is_dataless_cloud_file(_meta: &fs::Metadata) -> bool {
+    false
+}
+
+/// Builds fast filename-only fallback metadata without opening the file on disk.
+/// Used for cloud-only (dataless) placeholders so background scans never stall downloading GBs.
+pub(crate) fn fallback_metadata_from_path(path: &Path) -> Result<ExtractedMetadata, LibraryError> {
+    let format = AudioFormat::from_path(path)
+        .ok_or_else(|| LibraryError::UnsupportedFile(path.to_path_buf()))?;
+    let (track_number, title) = fallback_title_from_path(path);
+    Ok(ExtractedMetadata {
+        title,
+        artist: "Unknown Artist".to_string(),
+        album: "Unknown Album".to_string(),
+        album_artist: None,
+        track_number,
+        disc_number: None,
+        year: None,
+        duration_secs: 0,
+        format,
+        artwork: None,
+    })
+}
 
 /// Maximum width/height (px) of cached album artwork thumbnails.
 pub const ARTWORK_THUMBNAIL_SIZE: u32 = 256;
@@ -291,20 +328,26 @@ impl ArtworkCache {
         };
 
         let rgb = resized.to_rgb8();
+        let seq = ARTWORK_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp_path = self
             .dir
-            .join(format!(".{hash}.{}.tmp.jpg", std::process::id()));
+            .join(format!(".{hash}.{}.{seq}.tmp.jpg", std::process::id()));
 
         rgb.save_with_format(&tmp_path, ImageFormat::Jpeg)
-            .map_err(|err| LibraryError::Artwork(err.to_string()))?;
+            .map_err(|err| {
+                let _ = fs::remove_file(&tmp_path);
+                LibraryError::Artwork(err.to_string())
+            })?;
 
-        fs::rename(&tmp_path, &target_path).map_err(|source| {
+        if let Err(source) = fs::rename(&tmp_path, &target_path) {
             let _ = fs::remove_file(&tmp_path);
-            LibraryError::Io {
-                path: Some(target_path.clone()),
-                source,
+            if !target_path.is_file() {
+                return Err(LibraryError::Io {
+                    path: Some(target_path),
+                    source,
+                });
             }
-        })?;
+        }
 
         Ok(CachedArtwork {
             hash,

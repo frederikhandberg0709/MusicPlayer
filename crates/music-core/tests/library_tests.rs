@@ -1,6 +1,8 @@
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,9 +16,9 @@ use lofty::tag::Accessor;
 use tempfile::TempDir;
 
 use music_core::library::{
-    extract_track_metadata, fallback_title_from_path, scan_all_folders, summarize_albums,
-    summarize_artists, AppSettings, LibraryService, LibraryStore, StoragePaths,
-    ARTWORK_THUMBNAIL_SIZE,
+    extract_track_metadata, fallback_title_from_path, scan_all_folders,
+    scan_folder_incremental_with_progress, summarize_albums, summarize_artists, AppSettings,
+    LibraryService, LibraryStore, StoragePaths, ARTWORK_THUMBNAIL_SIZE,
 };
 use music_core::{AudioFormat, EqProfile, Playlist, RepeatMode, ShuffleMode, ThemeMode};
 
@@ -412,4 +414,102 @@ fn service_persists_across_restarts_without_rescanning_unchanged_files() {
     assert_eq!(stats.added, 0);
     assert_eq!(stats.updated, 0);
     assert_eq!(stats.removed, 0);
+}
+
+#[test]
+fn batched_scan_persists_progress_and_resumes_cleanly_after_cancel() {
+    let storage_dir = TempDir::new().expect("storage dir");
+    let music_dir = TempDir::new().expect("music dir");
+
+    // Create 60 audio files (> 2 batches of 24) so cancelling after the first batch leaves work to resume.
+    for i in 0..60 {
+        let dest = music_dir.path().join(format!("track_{i:03}.flac"));
+        fs::copy(fixture_path("tone.flac"), &dest).expect("copy flac");
+    }
+
+    let paths = StoragePaths::in_dir(storage_dir.path());
+    let mut store = LibraryStore::open(paths).expect("open store");
+    let canonical = store
+        .add_watched_folder(music_dir.path())
+        .expect("add folder");
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_for_cb = Arc::clone(&cancel);
+    let mut saw_partial_batch = false;
+
+    let first_outcome = scan_folder_incremental_with_progress(
+        &canonical,
+        &mut store,
+        &|| cancel.load(Ordering::Acquire),
+        &mut |store_ref, progress, mutated| {
+            if mutated && progress.processed > 0 && progress.processed < progress.total {
+                let saved = store_ref.all_tracks().expect("partial tracks").len();
+                assert!(saved > 0, "first batch should already be persisted to SQLite");
+                saw_partial_batch = true;
+                cancel_for_cb.store(true, Ordering::Release);
+            }
+        },
+    )
+    .expect("first partial scan");
+
+    assert!(saw_partial_batch, "expected at least one partial progress callback");
+    assert!(first_outcome.cancelled, "scan should report cancellation");
+    let saved_after_cancel = store.all_tracks().expect("saved partial").len();
+    assert!(
+        saved_after_cancel > 0 && saved_after_cancel < 60,
+        "expected partial tracks persisted, got {saved_after_cancel}"
+    );
+
+    // Resuming the scan should skip already-saved tracks as unchanged and finish the rest.
+    let resume_outcome = scan_folder_incremental_with_progress(
+        &canonical,
+        &mut store,
+        &|| false,
+        &mut |_, _, _| {},
+    )
+    .expect("resumed scan");
+
+    assert!(!resume_outcome.cancelled);
+    assert_eq!(resume_outcome.stats.unchanged, saved_after_cancel);
+    assert_eq!(resume_outcome.stats.added, 60 - saved_after_cancel);
+    assert_eq!(store.all_tracks().expect("all tracks").len(), 60);
+}
+
+#[test]
+fn add_folder_publishes_watched_folder_and_remove_interrupts_active_scan() {
+    let storage_dir = TempDir::new().expect("storage dir");
+    let music_dir = TempDir::new().expect("music dir");
+
+    for i in 0..40 {
+        let dest = music_dir.path().join(format!("song_{i:03}.flac"));
+        fs::copy(fixture_path("tone.flac"), &dest).expect("copy flac");
+    }
+
+    let paths = StoragePaths::in_dir(storage_dir.path());
+    let service = LibraryService::open(paths).expect("open service");
+
+    service
+        .add_folder_async(music_dir.path().to_path_buf())
+        .expect("queue add folder");
+
+    // Watched folder should appear in the snapshot immediately without waiting for scan completion.
+    assert!(
+        wait_until(Duration::from_secs(3), || {
+            service.snapshot().watched_folders.len() == 1
+        }),
+        "watched folder should be published promptly"
+    );
+
+    // Removing the folder while scanning (or immediately after) should complete cleanly and clear state.
+    service
+        .remove_folder_async(music_dir.path().to_path_buf())
+        .expect("queue remove folder");
+
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let snap = service.snapshot();
+            snap.watched_folders.is_empty() && snap.tracks.is_empty() && !service.is_scanning()
+        }),
+        "remove_folder_async should cancel scan and clear watched folder and tracks"
+    );
 }
