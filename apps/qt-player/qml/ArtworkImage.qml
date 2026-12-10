@@ -12,7 +12,10 @@ Item {
     property int sourceSize: 512
     property int glyphSize: Math.max(14, Math.round(Math.min(width, height) * 0.34))
 
-    readonly property bool hasImage: source.length > 0 && img.status === Image.Ready
+    // Crossfade length when `source` changes (0 = swap instantly, the default for list rows)
+    property int fadeDuration: 0
+
+    readonly property bool hasImage: img.hasImage
 
     Accessible.ignored: true
 
@@ -20,7 +23,11 @@ Item {
     Rectangle {
         anchors.fill: parent
         radius: root.radius
-        visible: !root.hasImage
+        opacity: root.hasImage ? 0.0 : 1.0
+        Behavior on opacity {
+            enabled: root.fadeDuration > 0
+            NumberAnimation { duration: root.fadeDuration; easing.type: Easing.InOutQuad }
+        }
         gradient: Gradient {
             orientation: Gradient.Vertical
             GradientStop { position: 0.0; color: Qt.tint(root.theme.bgArtwork, Qt.rgba(0.55, 0.36, 0.96, 0.22)) }
@@ -37,16 +44,12 @@ Item {
         }
     }
 
-    Image {
+    CrossfadeImage {
         id: img
         anchors.fill: parent
         source: root.source
-        sourceSize.width: root.sourceSize
-        sourceSize.height: root.sourceSize
-        fillMode: Image.PreserveAspectCrop
-        asynchronous: true
-        cache: true
-        smooth: true
+        sourceSize: root.sourceSize
+        duration: root.fadeDuration
         mipmap: true
         visible: false
     }

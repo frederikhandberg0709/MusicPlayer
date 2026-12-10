@@ -53,7 +53,8 @@ fn main() {
             .qml_file("qml/SidebarNavItem.qml")
             .qml_file("qml/SegmentedTabs.qml")
             .qml_file("qml/VolumeControl.qml")
-            .qml_file("qml/AmbientBackdrop.qml"),
+            .qml_file("qml/AmbientBackdrop.qml")
+            .qml_file("qml/CrossfadeImage.qml"),
     )
     .qt_module("Quick")
     .include_dir("src")

@@ -31,6 +31,7 @@ Rules:
   - **Artwork glow** → `player.glowStrength` drives the halo in `NowPlayingCard`.
   - **Hover glow** → `player.glowHoverStrength` (default 0.7): how much the halo spreads and brightens while the pointer is over the art. At high values a second, brighter glow layer stacks on top.
   Each effect must scale with its setting and turn fully off (`visible: false`) at 0.
+- Artwork-driven effects must **crossfade** between songs: use `CrossfadeImage` (keeps the old art until the new one has loaded, then fades it in). `ArtworkImage` takes `fadeDuration` for the same behavior.
 - Inside an effect's hidden source item, switch layers with `opacity`, never `visible`: toggling `visible` there doesn't refresh the `MultiEffect`, so the glow silently disappears.
 
 ## Color
@@ -66,6 +67,7 @@ Use `Glyph.qml` (vector icons drawn on `Canvas`, lucide-style, 2 px rounded stro
 | `EqBars` | Tiny animated bars that bounce while music plays. |
 | `VolumeControl` | Mute toggle and gradient volume slider. |
 | `AmbientBackdrop` | Blurred artwork backdrop behind the window. |
+| `CrossfadeImage` | Image that crossfades smoothly when its source changes. |
 
 Prefer these over stock `Button` / `ToolButton`: the default macOS style does not allow restyling, and native button rows clash with the look.
 

@@ -13,7 +13,7 @@ Item {
     property real strength: 0.6
     readonly property real gain: strength / 0.6
 
-    readonly property bool hasArt: artworkUrl.length > 0 && artImage.status === Image.Ready
+    readonly property bool hasArt: artImage.hasImage
 
     Accessible.ignored: true
 
@@ -27,18 +27,14 @@ Item {
         anchors.fill: parent
         visible: false
 
-        Image {
+        // Crossfades between songs so the backdrop drifts from one cover's colors to the next.
+        CrossfadeImage {
             id: artImage
             anchors.fill: parent
             source: root.artworkUrl
             // Tiny source: the blur makes detail irrelevant and keeps this cheap.
-            sourceSize.width: 48
-            sourceSize.height: 48
-            fillMode: Image.PreserveAspectCrop
-            asynchronous: true
-            smooth: true
-            opacity: root.hasArt ? 1.0 : 0.0
-            Behavior on opacity { NumberAnimation { duration: 700; easing.type: Easing.OutCubic } }
+            sourceSize: 48
+            duration: 900
         }
 
         // Default aurora when nothing is playing

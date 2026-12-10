@@ -42,7 +42,7 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.preferredHeight: width
 
-        readonly property bool glowHasArt: root.artUrl.length > 0 && glowImage.status === Image.Ready
+        readonly property bool glowHasArt: glowImage.hasImage
 
         // Glow: a blurred copy of the artwork (or the accent gradient) bleeding out behind the art.
         // Switch layers with opacity, never `visible`: toggling visibility of children inside this
@@ -53,20 +53,20 @@ ColumnLayout {
             anchors.fill: parent
             visible: false
 
-            Image {
+            // Crossfades between songs so the halo melts from one cover's colors to the next.
+            CrossfadeImage {
                 id: glowImage
                 anchors.fill: parent
                 source: root.artUrl
-                sourceSize.width: 96
-                sourceSize.height: 96
-                fillMode: Image.PreserveAspectCrop
-                asynchronous: true
-                opacity: artArea.glowHasArt ? 1.0 : 0.0
+                sourceSize: 96
+                duration: 700
             }
 
             Rectangle {
                 anchors.fill: parent
+                z: -1
                 opacity: artArea.glowHasArt ? 0.0 : 1.0
+                Behavior on opacity { NumberAnimation { duration: 700; easing.type: Easing.InOutQuad } }
                 radius: root.theme.radiusLg
                 gradient: Gradient {
                     orientation: Gradient.Horizontal
@@ -123,6 +123,7 @@ ColumnLayout {
             source: root.artUrl
             radius: root.theme.radiusLg
             sourceSize: 640
+            fadeDuration: 500
             scale: artMouse.pressed ? 0.97 : (artMouse.containsMouse && root.player.hasTrack ? 1.015 : 1.0)
             Behavior on scale { NumberAnimation { duration: 200; easing.type: Easing.OutBack } }
         }

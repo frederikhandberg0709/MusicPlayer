@@ -335,8 +335,10 @@ Item {
                 color: isCurrent
                     ? root.theme.navSelected
                     : ((rowMouse.containsMouse || isContextTarget) ? root.theme.bgHover : "transparent")
-                border.color: isFocusedRow ? root.theme.focusRing : "transparent"
-                border.width: isFocusedRow ? 1 : 0
+                border.color: isContextTarget
+                    ? root.theme.borderAccent
+                    : (isFocusedRow ? root.theme.focusRing : "transparent")
+                border.width: (isContextTarget || isFocusedRow) ? 1 : 0
 
                 Accessible.role: Accessible.Row
                 Accessible.name: qsTr("%1 by %2, album %3, %4, duration %5%6")
