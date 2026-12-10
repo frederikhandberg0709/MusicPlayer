@@ -5,14 +5,20 @@ fn main() {
     if target_os == "macos" || target_os == "ios" {
         println!("cargo:rerun-if-changed=platform/apple/apple_media_bridge.h");
         println!("cargo:rerun-if-changed=platform/apple/apple_media_bridge.mm");
+        println!("cargo:rerun-if-changed=platform/apple/macos_window_menu.h");
+        println!("cargo:rerun-if-changed=platform/apple/macos_window_menu.mm");
 
-        cc::Build::new()
+        let mut build = cc::Build::new();
+        build
             .cpp(true)
             .file("platform/apple/apple_media_bridge.mm")
             .include("platform/apple")
             .flag("-fobjc-arc")
-            .flag("-std=c++17")
-            .compile("apple_media_bridge");
+            .flag("-std=c++17");
+        if target_os == "macos" {
+            build.file("platform/apple/macos_window_menu.mm");
+        }
+        build.compile("apple_media_bridge");
 
         println!("cargo:rustc-link-lib=framework=Foundation");
         println!("cargo:rustc-link-lib=framework=MediaPlayer");
@@ -33,6 +39,7 @@ fn main() {
             .qml_file("qml/MobileMiniPlayer.qml")
             .qml_file("qml/FullScreenPlayer.qml")
             .qml_file("qml/ShortcutsDialog.qml")
+            .qml_file("qml/SettingsDialog.qml")
             .qml_file("qml/PlaylistsView.qml")
             .qml_file("qml/SearchView.qml")
             .qml_file("qml/QueuePanel.qml")

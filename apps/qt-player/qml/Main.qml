@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
+import Qt.labs.platform as Platform
 import Music.Player
 
 ApplicationWindow {
@@ -32,11 +33,11 @@ ApplicationWindow {
     }
 
     readonly property bool isCompact: width < 720
+    readonly property bool useNativeMenuBar: Qt.platform.os === "osx"
     property int activeTab: 0
     property int librarySubTab: 0 // 0 = Songs, 1 = Albums, 2 = Artists
     property string selectedArtistFilter: ""
     property string selectedAlbumFilter: ""
-    property bool showFoldersPanel: false
     property bool showQueuePanel: false
     property bool showFullScreenPlayer: false
     property real lastNonZeroVolume: 1.0
@@ -280,6 +281,311 @@ ApplicationWindow {
         theme: theme
     }
 
+    SettingsDialog {
+        id: settingsDialog
+        player: player
+        theme: theme
+        foldersModel: window.foldersModel
+        themeOptions: window.themeOptions
+        onRequestAddFolder: folderDialog.open()
+        onRequestOpenFile: fileDialog.open()
+        onRequestOpenShortcuts: shortcutsDialog.open()
+    }
+
+    // Native macOS system menu bar
+    Loader {
+        id: nativeMenuBarLoader
+        property var targetWindow: window
+        active: window.useNativeMenuBar
+        sourceComponent: Component {
+            Platform.MenuBar {
+                window: nativeMenuBarLoader.targetWindow
+
+                Platform.Menu {
+                    title: qsTr("File")
+
+                    Platform.MenuItem {
+                        text: qsTr("Settings...")
+                        role: Platform.MenuItem.PreferencesRole
+                        shortcut: StandardKey.Preferences
+                        onTriggered: settingsDialog.open()
+                    }
+
+                    Platform.MenuItem {
+                        text: qsTr("Open Audio File...")
+                        shortcut: StandardKey.Open
+                        onTriggered: fileDialog.open()
+                    }
+
+                    Platform.MenuItem {
+                        text: qsTr("Add Music Folder...")
+                        shortcut: "Ctrl+Shift+O"
+                        onTriggered: folderDialog.open()
+                    }
+
+                    Platform.MenuSeparator {}
+
+                    Platform.MenuItem {
+                        text: qsTr("Import Playlist (M3U)...")
+                        onTriggered: importM3uDialog.open()
+                    }
+
+                    Platform.MenuItem {
+                        text: qsTr("Rescan Library")
+                        enabled: !player.libraryScanning && window.foldersModel.length > 0
+                        onTriggered: player.rescanLibrary()
+                    }
+                }
+
+                Platform.Menu {
+                    title: qsTr("View")
+
+                    Platform.MenuItem {
+                        text: qsTr("Library")
+                        shortcut: "Ctrl+1"
+                        checkable: true
+                        checked: window.activeTab === 0
+                        onTriggered: { window.showFullScreenPlayer = false; window.activeTab = 0 }
+                    }
+
+                    Platform.MenuItem {
+                        text: qsTr("Playlists")
+                        shortcut: "Ctrl+2"
+                        checkable: true
+                        checked: window.activeTab === 1
+                        onTriggered: { window.showFullScreenPlayer = false; window.activeTab = 1 }
+                    }
+
+                    Platform.MenuItem {
+                        text: qsTr("Search")
+                        shortcut: "Ctrl+3"
+                        checkable: true
+                        checked: window.activeTab === 2
+                        onTriggered: { window.showFullScreenPlayer = false; window.activeTab = 2; searchView.focusInput() }
+                    }
+
+                    Platform.MenuItem {
+                        text: qsTr("Equalizer")
+                        shortcut: "Ctrl+4"
+                        checkable: true
+                        checked: window.activeTab === 3
+                        onTriggered: { window.showFullScreenPlayer = false; window.activeTab = 3 }
+                    }
+
+                    Platform.MenuSeparator {}
+
+                    Platform.MenuItem {
+                        text: qsTr("Playback Queue")
+                        checkable: true
+                        checked: window.showQueuePanel
+                        onTriggered: {
+                            window.showQueuePanel = !window.showQueuePanel
+                            if (window.showQueuePanel) window.refreshQueueState()
+                        }
+                    }
+
+                    Platform.MenuSeparator {}
+
+                    Platform.Menu {
+                        title: qsTr("Theme")
+
+                        Platform.MenuItem {
+                            text: qsTr("Dark")
+                            checkable: true
+                            checked: player.themeMode === "dark"
+                            onTriggered: player.applyThemeMode("dark")
+                        }
+
+                        Platform.MenuItem {
+                            text: qsTr("Light")
+                            checkable: true
+                            checked: player.themeMode === "light"
+                            onTriggered: player.applyThemeMode("light")
+                        }
+
+                        Platform.MenuItem {
+                            text: qsTr("OLED")
+                            checkable: true
+                            checked: player.themeMode === "oled-black"
+                            onTriggered: player.applyThemeMode("oled-black")
+                        }
+
+                        Platform.MenuSeparator {}
+
+                        Platform.MenuItem {
+                            text: qsTr("Cycle Theme")
+                            shortcut: "Ctrl+Shift+T"
+                            onTriggered: player.cycleThemeMode()
+                        }
+                    }
+                }
+
+                Platform.Menu {
+                    title: qsTr("Help")
+
+                    Platform.MenuItem {
+                        text: qsTr("Keyboard Shortcuts...")
+                        onTriggered: shortcutsDialog.open()
+                    }
+                }
+            }
+        }
+    }
+
+    // In-window desktop menu bar for non-macOS platforms
+    menuBar: MenuBar {
+        visible: !window.useNativeMenuBar && !window.isCompact
+        height: visible ? implicitHeight : 0
+
+        Menu {
+            title: qsTr("&File")
+
+            MenuItem {
+                text: qsTr("Open Audio File...")
+                onTriggered: fileDialog.open()
+            }
+
+            MenuItem {
+                text: qsTr("Add Music Folder...")
+                onTriggered: folderDialog.open()
+            }
+
+            MenuSeparator {}
+
+            MenuItem {
+                text: qsTr("Import Playlist (M3U)...")
+                onTriggered: importM3uDialog.open()
+            }
+
+            MenuItem {
+                text: qsTr("Rescan Library")
+                enabled: !player.libraryScanning && window.foldersModel.length > 0
+                onTriggered: player.rescanLibrary()
+            }
+
+            MenuSeparator {}
+
+            MenuItem {
+                text: qsTr("Settings...")
+                onTriggered: settingsDialog.open()
+            }
+        }
+
+        Menu {
+            title: qsTr("&View")
+
+            MenuItem {
+                text: qsTr("Playback Queue")
+                checkable: true
+                checked: window.showQueuePanel
+                onTriggered: {
+                    window.showQueuePanel = !window.showQueuePanel
+                    if (window.showQueuePanel) window.refreshQueueState()
+                }
+            }
+
+            MenuSeparator {}
+
+            Menu {
+                title: qsTr("Theme")
+
+                MenuItem {
+                    text: qsTr("Dark")
+                    checkable: true
+                    checked: player.themeMode === "dark"
+                    onTriggered: player.applyThemeMode("dark")
+                }
+
+                MenuItem {
+                    text: qsTr("Light")
+                    checkable: true
+                    checked: player.themeMode === "light"
+                    onTriggered: player.applyThemeMode("light")
+                }
+
+                MenuItem {
+                    text: qsTr("OLED")
+                    checkable: true
+                    checked: player.themeMode === "oled-black"
+                    onTriggered: player.applyThemeMode("oled-black")
+                }
+            }
+        }
+
+        Menu {
+            id: nonMacWindowMenu
+            title: qsTr("&Window")
+
+            readonly property bool canManageGeometry: window.visibility !== Window.FullScreen && window.visibility !== Window.Minimized
+
+            MenuItem {
+                text: qsTr("&Minimize")
+                enabled: nonMacWindowMenu.canManageGeometry
+                onTriggered: window.showMinimized()
+            }
+
+            MenuItem {
+                text: qsTr("&Zoom")
+                enabled: nonMacWindowMenu.canManageGeometry
+                onTriggered: {
+                    if (window.visibility === Window.Maximized)
+                        window.showNormal()
+                    else
+                        window.showMaximized()
+                }
+            }
+
+            MenuItem {
+                text: qsTr("&Fill")
+                enabled: nonMacWindowMenu.canManageGeometry
+                onTriggered: {
+                    var s = window.screen
+                    if (!s || s.desktopAvailableWidth <= 0 || s.desktopAvailableHeight <= 0)
+                        return
+                    if (window.visibility === Window.Maximized)
+                        window.showNormal()
+                    window.x = s.virtualX
+                    window.y = s.virtualY
+                    window.width = s.desktopAvailableWidth
+                    window.height = s.desktopAvailableHeight
+                }
+            }
+
+            MenuItem {
+                text: qsTr("&Center")
+                enabled: nonMacWindowMenu.canManageGeometry
+                onTriggered: {
+                    var s = window.screen
+                    if (!s || s.desktopAvailableWidth <= 0 || s.desktopAvailableHeight <= 0)
+                        return
+                    if (window.visibility === Window.Maximized)
+                        window.showNormal()
+                    window.x = s.virtualX + Math.round((s.desktopAvailableWidth - window.width) / 2)
+                    window.y = s.virtualY + Math.round((s.desktopAvailableHeight - window.height) / 2)
+                }
+            }
+
+            MenuSeparator {}
+
+            MenuItem {
+                text: qsTr("&Bring All to Front")
+                onTriggered: {
+                    window.raise()
+                    window.requestActivate()
+                }
+            }
+        }
+
+        Menu {
+            title: qsTr("&Help")
+
+            MenuItem {
+                text: qsTr("Keyboard Shortcuts...")
+                onTriggered: shortcutsDialog.open()
+            }
+        }
+    }
+
     // Reusable picker dialog to add any Library or Search song to a virtual playlist
     Dialog {
         id: addToPlaylistDialog
@@ -365,11 +671,18 @@ ApplicationWindow {
         }
     }
     Shortcut {
+        sequences: [StandardKey.Preferences]
+        enabled: !window.useNativeMenuBar
+        onActivated: settingsDialog.open()
+    }
+    Shortcut {
         sequences: [StandardKey.Open]
+        enabled: !window.useNativeMenuBar
         onActivated: fileDialog.open()
     }
     Shortcut {
         sequence: "Ctrl+Shift+O"
+        enabled: !window.useNativeMenuBar
         onActivated: folderDialog.open()
     }
     Shortcut {
@@ -441,22 +754,27 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Ctrl+1"
+        enabled: !window.useNativeMenuBar
         onActivated: { window.showFullScreenPlayer = false; window.activeTab = 0 }
     }
     Shortcut {
         sequence: "Ctrl+2"
+        enabled: !window.useNativeMenuBar
         onActivated: { window.showFullScreenPlayer = false; window.activeTab = 1 }
     }
     Shortcut {
         sequence: "Ctrl+3"
+        enabled: !window.useNativeMenuBar
         onActivated: { window.showFullScreenPlayer = false; window.activeTab = 2; searchView.focusInput() }
     }
     Shortcut {
         sequence: "Ctrl+4"
+        enabled: !window.useNativeMenuBar
         onActivated: { window.showFullScreenPlayer = false; window.activeTab = 3 }
     }
     Shortcut {
         sequence: "Ctrl+Shift+T"
+        enabled: !window.useNativeMenuBar
         onActivated: player.cycleThemeMode()
     }
     Shortcut {
@@ -471,8 +789,6 @@ ApplicationWindow {
                 window.showFullScreenPlayer = false
             } else if (window.showQueuePanel) {
                 window.showQueuePanel = false
-            } else if (window.showFoldersPanel) {
-                window.showFoldersPanel = false
             }
         }
     }
@@ -549,27 +865,8 @@ ApplicationWindow {
                         color: theme.textPrimary
                         font.pixelSize: 19
                         font.weight: Font.Bold
-                        Layout.bottomMargin: 4
+                        Layout.bottomMargin: 8
                     }
-
-                    Button {
-                        Layout.fillWidth: true
-                        text: qsTr("Add Music Folder...")
-                        highlighted: true
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("Add music folder to library")
-                        onClicked: folderDialog.open()
-                    }
-
-                    Button {
-                        Layout.fillWidth: true
-                        text: qsTr("Open Audio File...")
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("Open single local audio file")
-                        onClicked: fileDialog.open()
-                    }
-
-                    Item { Layout.preferredHeight: 6 }
 
                     Repeater {
                         model: window.navItems
@@ -587,45 +884,6 @@ ApplicationWindow {
                     }
 
                     Item { Layout.fillHeight: true }
-
-                    // Theme switcher (Dark / Light / OLED Black)
-                    Label {
-                        text: qsTr("Theme")
-                        color: theme.textMuted
-                        font.pixelSize: 11
-                        font.weight: Font.DemiBold
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 4
-
-                        Repeater {
-                            model: window.themeOptions
-                            delegate: Button {
-                                required property var modelData
-                                Layout.fillWidth: true
-                                implicitHeight: 30
-                                text: modelData.label
-                                font.pixelSize: 11
-                                highlighted: player.themeMode === modelData.key
-                                Accessible.role: Accessible.Button
-                                Accessible.name: qsTr("Switch to %1 theme").arg(modelData.label)
-                                Accessible.checked: player.themeMode === modelData.key
-                                onClicked: player.applyThemeMode(modelData.key)
-                            }
-                        }
-                    }
-
-                    Button {
-                        Layout.fillWidth: true
-                        implicitHeight: 30
-                        text: qsTr("Keyboard Shortcuts (?)")
-                        font.pixelSize: 11
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("Show keyboard shortcuts and gestures")
-                        onClicked: shortcutsDialog.open()
-                    }
 
                     Rectangle {
                         Layout.fillWidth: true
@@ -711,37 +969,6 @@ ApplicationWindow {
                             }
                         }
 
-                        Button {
-                            visible: window.activeTab === 0
-                            text: qsTr("Folders (%1)").arg(window.foldersModel.length)
-                            checked: window.showFoldersPanel
-                            checkable: true
-                            Accessible.role: Accessible.Button
-                            Accessible.name: qsTr("Toggle watched folders panel, %1 folders").arg(window.foldersModel.length)
-                            onClicked: window.showFoldersPanel = !window.showFoldersPanel
-                        }
-
-                        Button {
-                            visible: window.isCompact && window.activeTab === 0
-                            text: qsTr("+ Folder")
-                            highlighted: true
-                            Accessible.role: Accessible.Button
-                            Accessible.name: qsTr("Add music folder")
-                            onClicked: folderDialog.open()
-                        }
-
-                        ToolButton {
-                            visible: window.isCompact
-                            text: theme.isLight ? "☀" : (theme.isOled ? "●" : "☾")
-                            implicitWidth: 40
-                            implicitHeight: 40
-                            ToolTip.visible: hovered
-                            ToolTip.text: qsTr("Theme: %1").arg(player.themeDisplayName)
-                            Accessible.role: Accessible.Button
-                            Accessible.name: qsTr("Cycle theme, currently %1").arg(player.themeDisplayName)
-                            onClicked: player.cycleThemeMode()
-                        }
-
                         ToolButton {
                             visible: window.isCompact
                             text: player.queueCount > 0 ? qsTr("Q(%1)").arg(player.queueCount) : qsTr("Q")
@@ -754,12 +981,16 @@ ApplicationWindow {
                             }
                         }
 
-                        Button {
+                        ToolButton {
                             visible: window.isCompact
-                            text: qsTr("Open")
+                            text: "⚙"
+                            implicitWidth: 40
+                            implicitHeight: 40
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("Settings")
                             Accessible.role: Accessible.Button
-                            Accessible.name: qsTr("Open audio file")
-                            onClicked: fileDialog.open()
+                            Accessible.name: qsTr("Open settings")
+                            onClicked: settingsDialog.open()
                         }
                     }
 
@@ -794,82 +1025,6 @@ ApplicationWindow {
                                 Accessible.role: Accessible.Button
                                 Accessible.name: qsTr("Dismiss error message")
                                 onClicked: player.clearError()
-                            }
-                        }
-                    }
-
-                    // Collapsible Watched Folders manager
-                    Rectangle {
-                        visible: window.activeTab === 0 && window.showFoldersPanel
-                        Layout.fillWidth: true
-                        implicitHeight: foldersCol.implicitHeight + 24
-                        radius: 10
-                        color: theme.bgSurface
-                        border.color: theme.borderSubtle
-                        border.width: 1
-
-                        ColumnLayout {
-                            id: foldersCol
-                            anchors.fill: parent
-                            anchors.margins: 12
-                            spacing: 8
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 8
-
-                                Label {
-                                    text: qsTr("Watched Music Folders")
-                                    color: theme.textPrimary
-                                    font.pixelSize: 14
-                                    font.weight: Font.DemiBold
-                                    Layout.fillWidth: true
-                                }
-
-                                Button {
-                                    text: qsTr("Rescan")
-                                    enabled: !player.libraryScanning && window.foldersModel.length > 0
-                                    onClicked: player.rescanLibrary()
-                                }
-
-                                Button {
-                                    text: qsTr("Add Folder...")
-                                    highlighted: true
-                                    onClicked: folderDialog.open()
-                                }
-                            }
-
-                            Label {
-                                visible: window.foldersModel.length === 0
-                                text: qsTr("No watched folders yet. Add one or more local folders to automatically index and watch for changes.")
-                                color: theme.textSecondary
-                                font.pixelSize: 12
-                                wrapMode: Text.Wrap
-                                Layout.fillWidth: true
-                            }
-
-                            Repeater {
-                                model: window.foldersModel
-                                delegate: RowLayout {
-                                    required property string modelData
-                                    Layout.fillWidth: true
-                                    spacing: 8
-
-                                    Label {
-                                        Layout.fillWidth: true
-                                        text: modelData
-                                        color: theme.textPrimary
-                                        font.pixelSize: 12
-                                        elide: Text.ElideMiddle
-                                    }
-
-                                    Button {
-                                        text: qsTr("Remove")
-                                        Accessible.role: Accessible.Button
-                                        Accessible.name: qsTr("Remove watched folder %1").arg(modelData)
-                                        onClicked: player.removeMusicFolder(modelData)
-                                    }
-                                }
                             }
                         }
                     }

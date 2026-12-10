@@ -11,6 +11,11 @@ use std::{
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn macos_install_window_menu();
+}
+
 fn main() -> ExitCode {
     if let Some(arg) = std::env::args().nth(1) {
         if !arg.starts_with('-') {
@@ -34,6 +39,11 @@ fn main() -> ExitCode {
     engine
         .pin_mut()
         .load(&QUrl::from("qrc:/qt/qml/Music/Player/qml/Main.qml"));
+
+    #[cfg(target_os = "macos")]
+    unsafe {
+        macos_install_window_menu();
+    }
 
     if failed.load(Ordering::Relaxed) || app.pin_mut().exec() != 0 {
         return ExitCode::FAILURE;

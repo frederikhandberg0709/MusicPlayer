@@ -26,6 +26,7 @@ Dialog {
         { keys: "S / R", desc: qsTr("Cycle Shuffle / Repeat mode") },
         { keys: "Q", desc: qsTr("Toggle Playback Queue pane") },
         { keys: "Ctrl/Cmd + 1..4", desc: qsTr("Switch Library / Playlists / Search / Equalizer") },
+        { keys: "Ctrl/Cmd + ,", desc: qsTr("Open Settings") },
         { keys: "Ctrl/Cmd + Shift + T", desc: qsTr("Cycle Dark / Light / OLED Black theme") },
         { keys: "Esc", desc: qsTr("Close full-screen player or Queue panel") },
         { keys: qsTr("Mobile Swipe"), desc: qsTr("Swipe mini-player left/right to skip, pull up for full player") }
