@@ -20,6 +20,10 @@ FocusScope {
     property real dragRatio: 0.0
     property bool hovering: false
     property real hoverRatio: 0.0
+    // True when focus came from a mouse click; the focus ring is keyboard-only
+    property bool mouseFocused: false
+
+    onActiveFocusChanged: if (!activeFocus) mouseFocused = false
 
     readonly property real liveRatio: {
         if (dragging)
@@ -93,8 +97,9 @@ FocusScope {
         anchors.fill: parent
         radius: 6
         color: "transparent"
-        border.color: root.activeFocus ? root.theme.focusRing : "transparent"
-        border.width: root.activeFocus ? 2 : 0
+        readonly property bool showRing: root.activeFocus && !root.mouseFocused
+        border.color: showRing ? root.theme.focusRing : "transparent"
+        border.width: showRing ? 2 : 0
     }
 
     Canvas {
@@ -233,7 +238,8 @@ FocusScope {
             }
         }
         onPressed: function(mouse) {
-            root.forceActiveFocus()
+            root.mouseFocused = true
+            root.forceActiveFocus(Qt.MouseFocusReason)
             root.dragging = true
             root.dragRatio = ratioForX(mouse.x)
         }
