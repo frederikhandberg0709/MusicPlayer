@@ -70,6 +70,17 @@ pub struct Track {
     pub album: String,
     pub duration_secs: u64,
     pub format: AudioFormat,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_number: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disc_number: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year: Option<u32>,
+    /// BLAKE3 hash key referencing a cached album artwork thumbnail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artwork_hash: Option<String>,
 }
 
 impl Track {
@@ -89,7 +100,19 @@ impl Track {
             album: album.into(),
             duration_secs,
             format,
+            album_artist: None,
+            track_number: None,
+            disc_number: None,
+            year: None,
+            artwork_hash: None,
         }
+    }
+
+    pub fn display_album_artist(&self) -> &str {
+        self.album_artist
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.artist)
     }
 
     pub fn fingerprint(&self) -> TrackFingerprint {

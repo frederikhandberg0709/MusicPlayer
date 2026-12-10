@@ -6,8 +6,8 @@ import Music.Player
 
 ApplicationWindow {
     id: window
-    width: 1080
-    height: 720
+    width: 1120
+    height: 740
     minimumWidth: 360
     minimumHeight: 560
     visible: true
@@ -16,7 +16,17 @@ ApplicationWindow {
 
     readonly property bool isCompact: width < 700
     property int activeTab: 0
+    property int librarySubTab: 0 // 0 = Songs, 1 = Albums, 2 = Artists
+    property string selectedArtistFilter: ""
+    property string selectedAlbumFilter: ""
+    property bool showFoldersPanel: false
     property real lastNonZeroVolume: 1.0
+
+    property var songsModel: []
+    property var albumsModel: []
+    property var artistsModel: []
+    property var foldersModel: []
+
     readonly property var speedOptions: [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
     readonly property var navItems: [
         { label: qsTr("Library") },
@@ -66,11 +76,35 @@ ApplicationWindow {
         player.applyPlaybackSpeed(speedOptions[0])
     }
 
+    function refreshLibraryModels() {
+        try {
+            songsModel = JSON.parse(player.librarySongsJson(selectedArtistFilter, selectedAlbumFilter))
+            albumsModel = JSON.parse(player.libraryAlbumsJson(selectedArtistFilter))
+            artistsModel = JSON.parse(player.libraryArtistsJson())
+            foldersModel = JSON.parse(player.watchedFoldersJson())
+        } catch (err) {
+            songsModel = []
+            albumsModel = []
+            artistsModel = []
+            foldersModel = []
+        }
+    }
+
+    function clearLibraryFilters() {
+        selectedArtistFilter = ""
+        selectedAlbumFilter = ""
+        refreshLibraryModels()
+    }
+
     PlayerController {
         id: player
+
+        onLibraryRevisionChanged: window.refreshLibraryModels()
     }
 
     Component.onCompleted: {
+        volumeSlider.value = player.volume
+        refreshLibraryModels()
         var arg = player.initialFileArg()
         if (arg && arg.length > 0) {
             player.openFile(arg)
@@ -85,6 +119,15 @@ ApplicationWindow {
         onTriggered: player.syncState()
     }
 
+    // Lightweight poll for off-thread background scans and live directory watcher updates.
+    Timer {
+        id: librarySyncTimer
+        interval: 400
+        running: !player.playing
+        repeat: true
+        onTriggered: player.syncState()
+    }
+
     FileDialog {
         id: fileDialog
         title: qsTr("Open Audio File")
@@ -94,6 +137,14 @@ ApplicationWindow {
         ]
         onAccepted: {
             player.openFile(selectedFile.toString())
+        }
+    }
+
+    FolderDialog {
+        id: folderDialog
+        title: qsTr("Add Music Folder to Library")
+        onAccepted: {
+            player.addMusicFolder(selectedFolder.toString())
         }
     }
 
@@ -133,7 +184,7 @@ ApplicationWindow {
             // Desktop sidebar
             Rectangle {
                 visible: !window.isCompact
-                Layout.preferredWidth: 220
+                Layout.preferredWidth: 224
                 Layout.fillHeight: true
                 color: "#171920"
 
@@ -147,17 +198,23 @@ ApplicationWindow {
                         color: "#F3F4F6"
                         font.pixelSize: 18
                         font.weight: Font.DemiBold
-                        Layout.bottomMargin: 8
+                        Layout.bottomMargin: 6
+                    }
+
+                    Button {
+                        Layout.fillWidth: true
+                        text: qsTr("Add Music Folder...")
+                        highlighted: true
+                        onClicked: folderDialog.open()
                     }
 
                     Button {
                         Layout.fillWidth: true
                         text: qsTr("Open Audio File...")
-                        highlighted: true
                         onClicked: fileDialog.open()
                     }
 
-                    Item { Layout.preferredHeight: 4 }
+                    Item { Layout.preferredHeight: 6 }
 
                     Repeater {
                         model: window.navItems
@@ -172,6 +229,14 @@ ApplicationWindow {
                     }
 
                     Item { Layout.fillHeight: true }
+
+                    Label {
+                        text: player.libraryScanning
+                              ? qsTr("Scanning library...")
+                              : qsTr("%1 songs • %2 albums").arg(player.libraryTrackCount).arg(player.libraryAlbumCount)
+                        color: player.libraryScanning ? "#60A5FA" : "#9CA3AF"
+                        font.pixelSize: 12
+                    }
 
                     Label {
                         text: qsTr("Engine: %1").arg(player.playbackState)
@@ -195,25 +260,56 @@ ApplicationWindow {
 
                 ColumnLayout {
                     anchors.fill: parent
-                    anchors.margins: 24
-                    spacing: 16
+                    anchors.margins: window.isCompact ? 14 : 24
+                    spacing: 14
 
+                    // Header row
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: 12
+                        spacing: 10
 
-                        Label {
-                            text: window.navItems[window.activeTab].label
-                            color: "#F9FAFB"
-                            font.pixelSize: 24
-                            font.weight: Font.DemiBold
+                        ColumnLayout {
                             Layout.fillWidth: true
+                            spacing: 2
+
+                            Label {
+                                text: window.navItems[window.activeTab].label
+                                color: "#F9FAFB"
+                                font.pixelSize: 24
+                                font.weight: Font.DemiBold
+                            }
+
+                            Label {
+                                visible: window.activeTab === 0
+                                text: player.libraryScanning
+                                      ? qsTr("Scanning watched folders in background...")
+                                      : qsTr("%1 songs • %2 albums • %3 artists")
+                                            .arg(player.libraryTrackCount)
+                                            .arg(player.libraryAlbumCount)
+                                            .arg(player.libraryArtistCount)
+                                color: player.libraryScanning ? "#60A5FA" : "#9CA3AF"
+                                font.pixelSize: 12
+                            }
                         }
 
                         Button {
-                            visible: window.isCompact || window.activeTab === 0
-                            text: qsTr("Open File...")
+                            visible: window.activeTab === 0
+                            text: qsTr("Folders (%1)").arg(window.foldersModel.length)
+                            checked: window.showFoldersPanel
+                            checkable: true
+                            onClicked: window.showFoldersPanel = !window.showFoldersPanel
+                        }
+
+                        Button {
+                            visible: window.isCompact && window.activeTab === 0
+                            text: qsTr("+ Folder")
                             highlighted: true
+                            onClicked: folderDialog.open()
+                        }
+
+                        Button {
+                            visible: window.isCompact
+                            text: qsTr("Open")
                             onClicked: fileDialog.open()
                         }
                     }
@@ -248,87 +344,502 @@ ApplicationWindow {
                         }
                     }
 
-                    // Active Track Card / Empty Drop Zone on Library tab
+                    // Collapsible Watched Folders manager
                     Rectangle {
-                        visible: window.activeTab === 0
+                        visible: window.activeTab === 0 && window.showFoldersPanel
                         Layout.fillWidth: true
-                        implicitHeight: trackCardCol.implicitHeight + 36
-                        radius: 12
+                        implicitHeight: foldersCol.implicitHeight + 24
+                        radius: 10
                         color: "#171920"
                         border.color: "#262A36"
                         border.width: 1
 
                         ColumnLayout {
-                            id: trackCardCol
+                            id: foldersCol
                             anchors.fill: parent
-                            anchors.margins: 18
+                            anchors.margins: 12
                             spacing: 8
 
                             RowLayout {
                                 Layout.fillWidth: true
-                                spacing: 10
+                                spacing: 8
 
                                 Label {
-                                    text: player.hasTrack ? player.currentTitle : qsTr("Ready for local playback")
-                                    color: "#F9FAFB"
-                                    font.pixelSize: 18
+                                    text: qsTr("Watched Music Folders")
+                                    color: "#F3F4F6"
+                                    font.pixelSize: 14
                                     font.weight: Font.DemiBold
-                                    elide: Text.ElideRight
                                     Layout.fillWidth: true
                                 }
 
-                                Rectangle {
-                                    visible: player.hasTrack
-                                    radius: 6
-                                    color: player.playing ? "#1E3A2F" : "#252936"
-                                    implicitWidth: stateLabel.implicitWidth + 16
-                                    implicitHeight: stateLabel.implicitHeight + 8
+                                Button {
+                                    text: qsTr("Rescan")
+                                    enabled: !player.libraryScanning && window.foldersModel.length > 0
+                                    onClicked: player.rescanLibrary()
+                                }
 
-                                    Label {
-                                        id: stateLabel
-                                        anchors.centerIn: parent
-                                        text: player.playbackState
-                                        color: player.playing ? "#6EE7B7" : "#D1D5DB"
-                                        font.pixelSize: 12
-                                        font.weight: Font.Medium
-                                    }
+                                Button {
+                                    text: qsTr("Add Folder...")
+                                    highlighted: true
+                                    onClicked: folderDialog.open()
                                 }
                             }
 
                             Label {
-                                text: player.hasTrack
-                                      ? (player.currentAlbum.length > 0
-                                         ? qsTr("%1 — %2").arg(player.currentArtist).arg(player.currentAlbum)
-                                         : player.currentArtist)
-                                      : qsTr("Open an MP3, FLAC, WAV, OGG, AAC/M4A, or OPUS file (or drag and drop it onto this window) to test native Rust playback, seeking, volume, and speed control.")
+                                visible: window.foldersModel.length === 0
+                                text: qsTr("No watched folders yet. Add one or more local folders to automatically index and watch for changes.")
                                 color: "#9CA3AF"
-                                font.pixelSize: 14
+                                font.pixelSize: 12
                                 wrapMode: Text.Wrap
                                 Layout.fillWidth: true
                             }
 
-                            Label {
-                                visible: player.hasTrack
-                                text: window.formatAudioSpec(player.currentFormat, player.sampleRate, player.channels)
-                                color: "#60A5FA"
-                                font.pixelSize: 12
-                                font.weight: Font.Medium
-                            }
+                            Repeater {
+                                model: window.foldersModel
+                                delegate: RowLayout {
+                                    required property string modelData
+                                    Layout.fillWidth: true
+                                    spacing: 8
 
-                            Label {
-                                visible: player.hasTrack && player.currentFilePath.length > 0
-                                text: player.currentFilePath
-                                color: "#6B7280"
-                                font.pixelSize: 11
-                                elide: Text.ElideMiddle
-                                Layout.fillWidth: true
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: modelData
+                                        color: "#D1D5DB"
+                                        font.pixelSize: 12
+                                        elide: Text.ElideMiddle
+                                    }
+
+                                    Button {
+                                        text: qsTr("Remove")
+                                        onClicked: player.removeMusicFolder(modelData)
+                                    }
+                                }
                             }
                         }
                     }
 
+                    // Library View (Songs / Albums / Artists)
+                    ColumnLayout {
+                        visible: window.activeTab === 0
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        spacing: 12
+
+                        // Sub-navigation + active drill-down filter chip
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Repeater {
+                                model: [qsTr("Songs"), qsTr("Albums"), qsTr("Artists")]
+                                delegate: Button {
+                                    required property int index
+                                    required property string modelData
+                                    text: modelData
+                                    highlighted: window.librarySubTab === index
+                                    onClicked: window.librarySubTab = index
+                                }
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            Rectangle {
+                                visible: window.selectedArtistFilter.length > 0 || window.selectedAlbumFilter.length > 0
+                                radius: 14
+                                color: "#1E293B"
+                                border.color: "#334155"
+                                implicitWidth: filterRow.implicitWidth + 16
+                                implicitHeight: filterRow.implicitHeight + 6
+
+                                RowLayout {
+                                    id: filterRow
+                                    anchors.centerIn: parent
+                                    spacing: 8
+
+                                    Label {
+                                        text: window.selectedAlbumFilter.length > 0
+                                              ? qsTr("Album: %1").arg(window.selectedAlbumFilter)
+                                              : qsTr("Artist: %1").arg(window.selectedArtistFilter)
+                                        color: "#93C5FD"
+                                        font.pixelSize: 12
+                                    }
+
+                                    ToolButton {
+                                        text: "×"
+                                        implicitWidth: 24
+                                        implicitHeight: 24
+                                        onClicked: window.clearLibraryFilters()
+                                    }
+                                }
+                            }
+                        }
+
+                        // Empty library onboarding state
+                        Rectangle {
+                            visible: player.libraryTrackCount === 0
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            radius: 12
+                            color: "#171920"
+                            border.color: "#262A36"
+                            border.width: 1
+
+                            ColumnLayout {
+                                anchors.centerIn: parent
+                                width: Math.min(parent.width - 48, 460)
+                                spacing: 12
+
+                                Label {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    text: player.libraryScanning
+                                          ? qsTr("Scanning your music library...")
+                                          : qsTr("Your local music library is empty")
+                                    color: "#F9FAFB"
+                                    font.pixelSize: 18
+                                    font.weight: Font.DemiBold
+                                    horizontalAlignment: Text.AlignHCenter
+                                    wrapMode: Text.Wrap
+                                    Layout.fillWidth: true
+                                }
+
+                                Label {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    text: qsTr("Add one or more music folders to recursively scan ID3/Vorbis/MP4 tags, cache album art thumbnails, and watch for new or edited tracks automatically — or drop a single file onto this window.")
+                                    color: "#9CA3AF"
+                                    font.pixelSize: 13
+                                    horizontalAlignment: Text.AlignHCenter
+                                    wrapMode: Text.Wrap
+                                    Layout.fillWidth: true
+                                }
+
+                                RowLayout {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    spacing: 10
+
+                                    Button {
+                                        text: qsTr("Add Music Folder...")
+                                        highlighted: true
+                                        onClicked: folderDialog.open()
+                                    }
+
+                                    Button {
+                                        text: qsTr("Open Single File...")
+                                        onClicked: fileDialog.open()
+                                    }
+                                }
+                            }
+                        }
+
+                        // SONGS LIST VIEW
+                        ListView {
+                            visible: player.libraryTrackCount > 0 && window.librarySubTab === 0
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            clip: true
+                            spacing: 4
+                            model: window.songsModel
+                            ScrollBar.vertical: ScrollBar {}
+
+                            delegate: Rectangle {
+                                required property var modelData
+                                width: ListView.view.width
+                                height: 56
+                                radius: 8
+                                readonly property bool isCurrent: player.currentFilePath === modelData.absolutePath
+                                color: isCurrent ? "#1E293B" : (songMouse.containsMouse ? "#1A1D26" : "#15171E")
+                                border.color: isCurrent ? "#3B82F6" : "transparent"
+                                border.width: 1
+
+                                MouseArea {
+                                    id: songMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: player.playLibraryTrack(modelData.absolutePath)
+                                }
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 10
+                                    anchors.rightMargin: 12
+                                    spacing: 12
+
+                                    // Artwork thumbnail
+                                    Rectangle {
+                                        Layout.preferredWidth: 40
+                                        Layout.preferredHeight: 40
+                                        radius: 6
+                                        color: "#222634"
+                                        clip: true
+
+                                        Image {
+                                            anchors.fill: parent
+                                            source: modelData.artworkUrl || ""
+                                            fillMode: Image.PreserveAspectCrop
+                                            asynchronous: true
+                                            cache: true
+                                            visible: status === Image.Ready
+                                        }
+
+                                        Label {
+                                            anchors.centerIn: parent
+                                            visible: !modelData.artworkUrl || modelData.artworkUrl.length === 0
+                                            text: "♪"
+                                            color: "#6B7280"
+                                            font.pixelSize: 18
+                                        }
+                                    }
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: modelData.title
+                                            color: isCurrent ? "#93C5FD" : "#F9FAFB"
+                                            font.pixelSize: 14
+                                            font.weight: isCurrent ? Font.DemiBold : Font.Medium
+                                            elide: Text.ElideRight
+                                        }
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: qsTr("%1 • %2").arg(modelData.artist).arg(modelData.album)
+                                            color: "#9CA3AF"
+                                            font.pixelSize: 12
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        visible: !window.isCompact
+                                        radius: 4
+                                        color: "#232736"
+                                        implicitWidth: fmtLbl.implicitWidth + 12
+                                        implicitHeight: fmtLbl.implicitHeight + 6
+
+                                        Label {
+                                            id: fmtLbl
+                                            anchors.centerIn: parent
+                                            text: modelData.format
+                                            color: "#93C5FD"
+                                            font.pixelSize: 11
+                                            font.weight: Font.Medium
+                                        }
+                                    }
+
+                                    Label {
+                                        text: window.formatTime(modelData.durationSecs)
+                                        color: "#9CA3AF"
+                                        font.pixelSize: 12
+                                        font.family: "monospace"
+                                        horizontalAlignment: Text.AlignRight
+                                        Layout.preferredWidth: 44
+                                    }
+                                }
+                            }
+                        }
+
+                        // ALBUMS GRID VIEW
+                        GridView {
+                            visible: player.libraryTrackCount > 0 && window.librarySubTab === 1
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            clip: true
+                            cellWidth: window.isCompact ? Math.floor(width / 2) : 184
+                            cellHeight: 236
+                            model: window.albumsModel
+                            ScrollBar.vertical: ScrollBar {}
+
+                            delegate: Item {
+                                required property var modelData
+                                width: GridView.view.cellWidth
+                                height: GridView.view.cellHeight
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    anchors.margins: 6
+                                    radius: 10
+                                    color: albumMouse.containsMouse ? "#1E222E" : "#171920"
+                                    border.color: "#262A36"
+                                    border.width: 1
+
+                                    MouseArea {
+                                        id: albumMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            window.selectedAlbumFilter = modelData.album
+                                            window.librarySubTab = 0
+                                            window.refreshLibraryModels()
+                                        }
+                                    }
+
+                                    ColumnLayout {
+                                        anchors.fill: parent
+                                        anchors.margins: 10
+                                        spacing: 6
+
+                                        Rectangle {
+                                            Layout.fillWidth: true
+                                            Layout.preferredHeight: 140
+                                            radius: 8
+                                            color: "#232736"
+                                            clip: true
+
+                                            Image {
+                                                anchors.fill: parent
+                                                source: modelData.artworkUrl || ""
+                                                fillMode: Image.PreserveAspectCrop
+                                                asynchronous: true
+                                                cache: true
+                                                visible: status === Image.Ready
+                                            }
+
+                                            Label {
+                                                anchors.centerIn: parent
+                                                visible: !modelData.artworkUrl || modelData.artworkUrl.length === 0
+                                                text: "♫"
+                                                color: "#6B7280"
+                                                font.pixelSize: 36
+                                            }
+                                        }
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: modelData.album
+                                            color: "#F9FAFB"
+                                            font.pixelSize: 13
+                                            font.weight: Font.DemiBold
+                                            elide: Text.ElideRight
+                                        }
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: modelData.artist
+                                            color: "#9CA3AF"
+                                            font.pixelSize: 12
+                                            elide: Text.ElideRight
+                                        }
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: modelData.year
+                                                  ? qsTr("%1 • %2 tracks").arg(modelData.year).arg(modelData.trackCount)
+                                                  : qsTr("%1 tracks").arg(modelData.trackCount)
+                                            color: "#6B7280"
+                                            font.pixelSize: 11
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ARTISTS LIST VIEW
+                        ListView {
+                            visible: player.libraryTrackCount > 0 && window.librarySubTab === 2
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            clip: true
+                            spacing: 6
+                            model: window.artistsModel
+                            ScrollBar.vertical: ScrollBar {}
+
+                            delegate: Rectangle {
+                                required property var modelData
+                                width: ListView.view.width
+                                height: 60
+                                radius: 8
+                                color: artistMouse.containsMouse ? "#1E222E" : "#171920"
+                                border.color: "#262A36"
+                                border.width: 1
+
+                                MouseArea {
+                                    id: artistMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        window.selectedArtistFilter = modelData.artist
+                                        window.selectedAlbumFilter = ""
+                                        window.librarySubTab = 0
+                                        window.refreshLibraryModels()
+                                    }
+                                }
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 14
+                                    spacing: 12
+
+                                    Rectangle {
+                                        Layout.preferredWidth: 42
+                                        Layout.preferredHeight: 42
+                                        radius: 21
+                                        color: "#232736"
+                                        clip: true
+
+                                        Image {
+                                            anchors.fill: parent
+                                            source: modelData.artworkUrl || ""
+                                            fillMode: Image.PreserveAspectCrop
+                                            asynchronous: true
+                                            cache: true
+                                            visible: status === Image.Ready
+                                        }
+
+                                        Label {
+                                            anchors.centerIn: parent
+                                            visible: !modelData.artworkUrl || modelData.artworkUrl.length === 0
+                                            text: modelData.artist.length > 0 ? modelData.artist.charAt(0).toUpperCase() : "?"
+                                            color: "#93C5FD"
+                                            font.pixelSize: 16
+                                            font.weight: Font.DemiBold
+                                        }
+                                    }
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: modelData.artist
+                                            color: "#F9FAFB"
+                                            font.pixelSize: 14
+                                            font.weight: Font.DemiBold
+                                            elide: Text.ElideRight
+                                        }
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: qsTr("%1 albums • %2 songs")
+                                                  .arg(modelData.albumCount)
+                                                  .arg(modelData.trackCount)
+                                            color: "#9CA3AF"
+                                            font.pixelSize: 12
+                                        }
+                                    }
+
+                                    Label {
+                                        text: window.formatTime(modelData.totalDurationSecs)
+                                        color: "#9CA3AF"
+                                        font.pixelSize: 12
+                                        font.family: "monospace"
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Placeholder views for Milestone 3 (Playlists & Search)
                     Label {
                         visible: window.activeTab === 1 || window.activeTab === 2
-                        text: qsTr("Offline local music library powered by Rust + Qt Quick (CXX-Qt). Interactive playlists and instant search arrive in Milestones 2–3.")
+                        text: qsTr("Offline local music library powered by Rust + Qt Quick (CXX-Qt). Interactive virtual playlists, queue management, and instant search arrive in Milestone 3.")
                         color: "#9CA3AF"
                         wrapMode: Text.Wrap
                         Layout.fillWidth: true
@@ -351,12 +862,15 @@ ApplicationWindow {
                         }
                     }
 
-                    Item { Layout.fillHeight: true }
+                    Item {
+                        visible: window.activeTab !== 0
+                        Layout.fillHeight: true
+                    }
                 }
             }
         }
 
-        // Now Playing bar with scrubber, transport controls, speed, and volume
+        // Now Playing bar with artwork thumbnail, scrubber, transport controls, speed, and volume
         Rectangle {
             Layout.fillWidth: true
             implicitHeight: nowPlayingCol.implicitHeight + 20
@@ -436,6 +950,32 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     spacing: 10
 
+                    // Current track album art thumbnail
+                    Rectangle {
+                        Layout.preferredWidth: 44
+                        Layout.preferredHeight: 44
+                        radius: 6
+                        color: "#252936"
+                        clip: true
+
+                        Image {
+                            anchors.fill: parent
+                            source: player.currentArtworkUrl || ""
+                            fillMode: Image.PreserveAspectCrop
+                            asynchronous: true
+                            cache: true
+                            visible: status === Image.Ready
+                        }
+
+                        Label {
+                            anchors.centerIn: parent
+                            visible: !player.currentArtworkUrl || player.currentArtworkUrl.length === 0
+                            text: "♪"
+                            color: "#6B7280"
+                            font.pixelSize: 20
+                        }
+                    }
+
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: 2
@@ -451,7 +991,7 @@ ApplicationWindow {
 
                         Label {
                             text: player.hasTrack
-                                  ? qsTr("%1 • %2").arg(player.currentArtist).arg(player.currentFormat)
+                                  ? qsTr("%1 • %2").arg(player.currentArtist).arg(window.formatAudioSpec(player.currentFormat, player.sampleRate, player.channels))
                                   : player.currentArtist
                             color: "#9CA3AF"
                             font.pixelSize: 12

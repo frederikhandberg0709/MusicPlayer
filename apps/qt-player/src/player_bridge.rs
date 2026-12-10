@@ -4,12 +4,52 @@ use std::sync::OnceLock;
 
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::{QList, QString, QVariant};
-use music_core::{AudioEngine, EqProfile, PlaybackState, ShuffleMode, TrackAudioInfo};
+use music_core::{
+    AppSettings, AudioEngine, EqProfile, LibraryService, PlaybackState, ShuffleMode, StoragePaths,
+    TrackAudioInfo,
+};
+use serde::Serialize;
 
 static INITIAL_FILE_ARG: OnceLock<String> = OnceLock::new();
 
 pub fn set_initial_file_arg(path: String) {
     let _ = INITIAL_FILE_ARG.set(path);
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SongDto {
+    id: String,
+    title: String,
+    artist: String,
+    album: String,
+    duration_secs: u64,
+    format: String,
+    absolute_path: String,
+    artwork_url: String,
+    track_number: Option<u32>,
+    year: Option<u32>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AlbumDto {
+    album: String,
+    artist: String,
+    track_count: usize,
+    total_duration_secs: u64,
+    year: Option<u32>,
+    artwork_url: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ArtistDto {
+    artist: String,
+    album_count: usize,
+    track_count: usize,
+    total_duration_secs: u64,
+    artwork_url: String,
 }
 
 #[cxx_qt::bridge]
@@ -32,6 +72,7 @@ mod ffi {
         #[qproperty(QString, current_album, cxx_name = "currentAlbum")]
         #[qproperty(QString, current_file_path, cxx_name = "currentFilePath")]
         #[qproperty(QString, current_format, cxx_name = "currentFormat")]
+        #[qproperty(QString, current_artwork_url, cxx_name = "currentArtworkUrl")]
         #[qproperty(i32, sample_rate, cxx_name = "sampleRate")]
         #[qproperty(i32, channels)]
         #[qproperty(f64, position_secs, cxx_name = "positionSecs")]
@@ -41,11 +82,20 @@ mod ffi {
         #[qproperty(QString, active_eq_preset, cxx_name = "activeEqPreset")]
         #[qproperty(QString, shuffle_mode, cxx_name = "shuffleMode")]
         #[qproperty(QString, error_message, cxx_name = "errorMessage")]
+        #[qproperty(bool, library_scanning, cxx_name = "libraryScanning")]
+        #[qproperty(i32, library_track_count, cxx_name = "libraryTrackCount")]
+        #[qproperty(i32, library_album_count, cxx_name = "libraryAlbumCount")]
+        #[qproperty(i32, library_artist_count, cxx_name = "libraryArtistCount")]
+        #[qproperty(i32, library_revision, cxx_name = "libraryRevision")]
         type PlayerController = super::PlayerControllerRust;
 
         #[qinvokable]
         #[cxx_name = "openFile"]
         fn open_file(self: Pin<&mut PlayerController>, path_or_url: &QString) -> bool;
+
+        #[qinvokable]
+        #[cxx_name = "playLibraryTrack"]
+        fn play_library_track(self: Pin<&mut PlayerController>, absolute_path: &QString) -> bool;
 
         #[qinvokable]
         #[cxx_name = "play"]
@@ -88,6 +138,38 @@ mod ffi {
         fn initial_file_arg(self: &PlayerController) -> QString;
 
         #[qinvokable]
+        #[cxx_name = "addMusicFolder"]
+        fn add_music_folder(self: Pin<&mut PlayerController>, path_or_url: &QString) -> bool;
+
+        #[qinvokable]
+        #[cxx_name = "removeMusicFolder"]
+        fn remove_music_folder(self: Pin<&mut PlayerController>, path: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "rescanLibrary"]
+        fn rescan_library(self: Pin<&mut PlayerController>);
+
+        #[qinvokable]
+        #[cxx_name = "watchedFoldersJson"]
+        fn watched_folders_json(self: &PlayerController) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "librarySongsJson"]
+        fn library_songs_json(
+            self: &PlayerController,
+            artist_filter: &QString,
+            album_filter: &QString,
+        ) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "libraryAlbumsJson"]
+        fn library_albums_json(self: &PlayerController, artist_filter: &QString) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "libraryArtistsJson"]
+        fn library_artists_json(self: &PlayerController) -> QString;
+
+        #[qinvokable]
         #[cxx_name = "eqPresetNames"]
         fn eq_preset_names(self: &PlayerController) -> QVariant;
 
@@ -110,6 +192,7 @@ pub struct PlayerControllerRust {
     current_album: QString,
     current_file_path: QString,
     current_format: QString,
+    current_artwork_url: QString,
     sample_rate: i32,
     channels: i32,
     position_secs: f64,
@@ -119,46 +202,143 @@ pub struct PlayerControllerRust {
     active_eq_preset: QString,
     shuffle_mode: QString,
     error_message: QString,
+    library_scanning: bool,
+    library_track_count: i32,
+    library_album_count: i32,
+    library_artist_count: i32,
+    library_revision: i32,
     eq_presets: Vec<EqProfile>,
     shuffle: ShuffleMode,
     engine: Option<AudioEngine>,
+    library: Option<LibraryService>,
+    last_library_revision: u64,
 }
 
 impl Default for PlayerControllerRust {
     fn default() -> Self {
-        let eq_presets = EqProfile::built_in_presets();
-        let active_eq_preset = eq_presets
-            .first()
-            .map(|p| QString::from(p.name.as_str()))
-            .unwrap_or_else(|| QString::from("Flat"));
+        let storage_paths = default_storage_paths();
+        Self::with_storage_paths(storage_paths)
+    }
+}
 
-        let (engine, startup_error) = match AudioEngine::new() {
-            Ok(eng) => (Some(eng), String::new()),
-            Err(err) => (None, format!("Audio output unavailable: {err}")),
+impl PlayerControllerRust {
+    fn with_storage_paths(storage_paths: Option<StoragePaths>) -> Self {
+        let eq_presets = EqProfile::built_in_presets();
+        let default_eq = eq_presets
+            .first()
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| "Flat".to_string());
+
+        let mut errors = Vec::new();
+
+        let library = match storage_paths {
+            Some(paths) => match LibraryService::open(paths) {
+                Ok(svc) => Some(svc),
+                Err(err) => {
+                    errors.push(format!("Library storage unavailable: {err}"));
+                    None
+                }
+            },
+            None => None,
         };
+
+        let restored: AppSettings = library
+            .as_ref()
+            .map(|svc| svc.settings())
+            .unwrap_or_default();
+
+        let initial_volume = if restored.volume.is_finite() {
+            f64::from(restored.volume).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let initial_speed = if restored.playback_speed.is_finite() {
+            restored
+                .playback_speed
+                .clamp(music_core::MIN_PLAYBACK_SPEED, music_core::MAX_PLAYBACK_SPEED)
+        } else {
+            1.0
+        };
+        let active_eq_name = if eq_presets.iter().any(|p| p.name == restored.active_eq_preset) {
+            restored.active_eq_preset.clone()
+        } else {
+            default_eq
+        };
+        let shuffle = restored.shuffle_mode;
+
+        let engine = match AudioEngine::new() {
+            Ok(eng) => {
+                eng.set_volume(initial_volume as f32);
+                eng.set_playback_speed(initial_speed);
+                Some(eng)
+            }
+            Err(err) => {
+                errors.push(format!("Audio output unavailable: {err}"));
+                None
+            }
+        };
+
+        let (scanning, track_count, album_count, artist_count, rev) = library
+            .as_ref()
+            .map(|svc| {
+                let snap = svc.snapshot();
+                (
+                    snap.scanning,
+                    snap.tracks.len() as i32,
+                    snap.albums.len() as i32,
+                    snap.artists.len() as i32,
+                    snap.revision,
+                )
+            })
+            .unwrap_or((false, 0, 0, 0, 0));
+
+        let startup_error = errors.join(" | ");
 
         Self {
             playing: false,
             playback_state: QString::from(PlaybackState::Stopped.as_str()),
             has_track: false,
             current_title: QString::from("No Track Selected"),
-            current_artist: QString::from("Open a local audio file to begin"),
+            current_artist: QString::from("Add a music folder or open a file to begin"),
             current_album: QString::from(""),
             current_file_path: QString::from(""),
             current_format: QString::from(""),
+            current_artwork_url: QString::from(""),
             sample_rate: 0,
             channels: 0,
             position_secs: 0.0,
             duration_secs: 0.0,
-            volume: 1.0,
-            playback_speed: 1.0,
-            active_eq_preset,
-            shuffle_mode: QString::from("Off"),
+            volume: initial_volume,
+            playback_speed: initial_speed,
+            active_eq_preset: QString::from(active_eq_name.as_str()),
+            shuffle_mode: QString::from(shuffle_label(shuffle)),
             error_message: QString::from(startup_error.as_str()),
+            library_scanning: scanning,
+            library_track_count: track_count,
+            library_album_count: album_count,
+            library_artist_count: artist_count,
+            library_revision: rev as i32,
             eq_presets,
-            shuffle: ShuffleMode::Off,
+            shuffle,
             engine,
+            library,
+            last_library_revision: rev,
         }
+    }
+}
+
+fn default_storage_paths() -> Option<StoragePaths> {
+    #[cfg(test)]
+    {
+        let dir = std::env::temp_dir().join(format!(
+            "musicplayer-qt-unit-test-{}",
+            std::process::id()
+        ));
+        Some(StoragePaths::in_dir(dir))
+    }
+    #[cfg(not(test))]
+    {
+        StoragePaths::default_system().ok()
     }
 }
 
@@ -186,7 +366,13 @@ impl ffi::PlayerController {
 
         match load_and_play {
             Ok(info) => {
-                self.as_mut().apply_track_info(&path, &info);
+                let artwork_url = self
+                    .library
+                    .as_ref()
+                    .and_then(|svc| svc.artwork_for_file(&path))
+                    .map(|p| path_to_file_url(&p))
+                    .unwrap_or_default();
+                self.as_mut().apply_track_info(&path, &info, &artwork_url);
                 self.as_mut().set_error_message(QString::from(""));
                 self.as_mut().sync_state();
                 true
@@ -197,6 +383,10 @@ impl ffi::PlayerController {
                 false
             }
         }
+    }
+
+    fn play_library_track(self: Pin<&mut Self>, absolute_path: &QString) -> bool {
+        self.open_file(absolute_path)
     }
 
     fn play(mut self: Pin<&mut Self>) {
@@ -237,7 +427,10 @@ impl ffi::PlayerController {
             return;
         }
         let result = match self.engine.as_ref() {
-            Some(engine) => engine.toggle_play_pause().map(|_| ()).map_err(|e| e.to_string()),
+            Some(engine) => engine
+                .toggle_play_pause()
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
             None => Err("Audio output engine is not initialized.".to_string()),
         };
         if let Err(msg) = result {
@@ -279,6 +472,7 @@ impl ffi::PlayerController {
         }
         if (*self.volume() - clamped).abs() > 1e-4 {
             self.as_mut().set_volume(clamped);
+            self.persist_current_settings();
         }
     }
 
@@ -296,35 +490,59 @@ impl ffi::PlayerController {
         }
         if (*self.playback_speed() - clamped).abs() > 1e-4 {
             self.as_mut().set_playback_speed(clamped);
+            self.persist_current_settings();
         }
     }
 
     fn sync_state(mut self: Pin<&mut Self>) {
-        let Some(snapshot) = self.engine.as_ref().map(|e| e.snapshot()) else {
-            return;
-        };
+        if let Some(snapshot) = self.engine.as_ref().map(|e| e.snapshot()) {
+            let is_playing = snapshot.state == PlaybackState::Playing;
+            if *self.playing() != is_playing {
+                self.as_mut().set_playing(is_playing);
+            }
 
-        let is_playing = snapshot.state == PlaybackState::Playing;
-        if *self.playing() != is_playing {
-            self.as_mut().set_playing(is_playing);
+            let state_label = snapshot.state.as_str();
+            if self.playback_state().to_string() != state_label {
+                self.as_mut().set_playback_state(QString::from(state_label));
+            }
+
+            if (*self.position_secs() - snapshot.position_secs).abs() > 1e-3 {
+                self.as_mut().set_position_secs(snapshot.position_secs);
+            }
+
+            if (*self.duration_secs() - snapshot.duration_secs).abs() > 1e-3 {
+                self.as_mut().set_duration_secs(snapshot.duration_secs);
+            }
+
+            if let Some(err) = snapshot.last_error {
+                if self.error_message().to_string() != err {
+                    self.as_mut().set_error_message(QString::from(err.as_str()));
+                }
+            }
         }
 
-        let state_label = snapshot.state.as_str();
-        if self.playback_state().to_string() != state_label {
-            self.as_mut().set_playback_state(QString::from(state_label));
-        }
-
-        if (*self.position_secs() - snapshot.position_secs).abs() > 1e-3 {
-            self.as_mut().set_position_secs(snapshot.position_secs);
-        }
-
-        if (*self.duration_secs() - snapshot.duration_secs).abs() > 1e-3 {
-            self.as_mut().set_duration_secs(snapshot.duration_secs);
-        }
-
-        if let Some(err) = snapshot.last_error {
-            if self.error_message().to_string() != err {
-                self.as_mut().set_error_message(QString::from(err.as_str()));
+        // Poll library worker atomics lock-free; only fetch snapshot when revision changes.
+        let lib_poll = self
+            .library
+            .as_ref()
+            .map(|svc| (svc.is_scanning(), svc.revision()));
+        if let Some((scanning, rev)) = lib_poll {
+            if *self.library_scanning() != scanning {
+                self.as_mut().set_library_scanning(scanning);
+            }
+            if rev != self.last_library_revision {
+                let maybe_snap = self.library.as_ref().map(|svc| svc.snapshot());
+                if let Some(snap) = maybe_snap {
+                    self.as_mut().rust_mut().last_library_revision = snap.revision;
+                    self.as_mut().set_library_track_count(snap.tracks.len() as i32);
+                    self.as_mut().set_library_album_count(snap.albums.len() as i32);
+                    self.as_mut()
+                        .set_library_artist_count(snap.artists.len() as i32);
+                    self.as_mut().set_library_revision(snap.revision as i32);
+                    if let Some(err) = snap.last_error {
+                        self.as_mut().set_error_message(QString::from(err.as_str()));
+                    }
+                }
             }
         }
     }
@@ -340,7 +558,174 @@ impl ffi::PlayerController {
             .unwrap_or_else(|| QString::from(""))
     }
 
-    fn apply_track_info(mut self: Pin<&mut Self>, path: &Path, info: &TrackAudioInfo) {
+    fn add_music_folder(mut self: Pin<&mut Self>, path_or_url: &QString) -> bool {
+        let path = normalize_local_path(&path_or_url.to_string());
+        if !path.is_dir() {
+            self.as_mut()
+                .set_error_message(QString::from("Selected folder does not exist."));
+            return false;
+        }
+        let result = match self.library.as_ref() {
+            Some(svc) => svc.add_folder_async(path).map_err(|e| e.to_string()),
+            None => Err("Library service is not initialized.".to_string()),
+        };
+        match result {
+            Ok(()) => {
+                self.as_mut().set_library_scanning(true);
+                self.as_mut().set_error_message(QString::from(""));
+                true
+            }
+            Err(msg) => {
+                self.as_mut().set_error_message(QString::from(msg.as_str()));
+                false
+            }
+        }
+    }
+
+    fn remove_music_folder(mut self: Pin<&mut Self>, path: &QString) {
+        let local = normalize_local_path(&path.to_string());
+        if let Some(svc) = self.library.as_ref() {
+            if let Err(err) = svc.remove_folder_async(local) {
+                let msg = err.to_string();
+                self.as_mut().set_error_message(QString::from(msg.as_str()));
+            }
+        }
+    }
+
+    fn rescan_library(mut self: Pin<&mut Self>) {
+        if let Some(svc) = self.library.as_ref() {
+            match svc.rescan_async() {
+                Ok(()) => self.as_mut().set_library_scanning(true),
+                Err(err) => {
+                    let msg = err.to_string();
+                    self.as_mut().set_error_message(QString::from(msg.as_str()));
+                }
+            }
+        }
+    }
+
+    fn watched_folders_json(&self) -> QString {
+        let folders: Vec<String> = self
+            .library
+            .as_ref()
+            .map(|svc| {
+                svc.snapshot()
+                    .watched_folders
+                    .into_iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let json = serde_json::to_string(&folders).unwrap_or_else(|_| "[]".to_string());
+        QString::from(json.as_str())
+    }
+
+    fn library_songs_json(&self, artist_filter: &QString, album_filter: &QString) -> QString {
+        let artist_q = artist_filter.to_string().trim().to_lowercase();
+        let album_q = album_filter.to_string().trim().to_lowercase();
+
+        let songs: Vec<SongDto> = self
+            .library
+            .as_ref()
+            .map(|svc| {
+                svc.snapshot()
+                    .tracks
+                    .into_iter()
+                    .filter(|entry| {
+                        let artist_ok = artist_q.is_empty()
+                            || entry.track.artist.trim().to_lowercase() == artist_q
+                            || entry.track.display_album_artist().trim().to_lowercase() == artist_q;
+                        let album_ok = album_q.is_empty()
+                            || entry.track.album.trim().to_lowercase() == album_q;
+                        artist_ok && album_ok
+                    })
+                    .map(|entry| SongDto {
+                        id: entry.track.id.to_string(),
+                        title: entry.track.title,
+                        artist: entry.track.artist,
+                        album: entry.track.album,
+                        duration_secs: entry.track.duration_secs,
+                        format: format!("{:?}", entry.track.format).to_uppercase(),
+                        absolute_path: entry.absolute_path.to_string_lossy().into_owned(),
+                        artwork_url: entry
+                            .artwork_path
+                            .as_deref()
+                            .map(path_to_file_url)
+                            .unwrap_or_default(),
+                        track_number: entry.track.track_number,
+                        year: entry.track.year,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let json = serde_json::to_string(&songs).unwrap_or_else(|_| "[]".to_string());
+        QString::from(json.as_str())
+    }
+
+    fn library_albums_json(&self, artist_filter: &QString) -> QString {
+        let artist_q = artist_filter.to_string().trim().to_lowercase();
+        let albums: Vec<AlbumDto> = self
+            .library
+            .as_ref()
+            .map(|svc| {
+                svc.snapshot()
+                    .albums
+                    .into_iter()
+                    .filter(|a| artist_q.is_empty() || a.artist.trim().to_lowercase() == artist_q)
+                    .map(|a| AlbumDto {
+                        album: a.album,
+                        artist: a.artist,
+                        track_count: a.track_count,
+                        total_duration_secs: a.total_duration_secs,
+                        year: a.year,
+                        artwork_url: a
+                            .artwork_path
+                            .as_deref()
+                            .map(path_to_file_url)
+                            .unwrap_or_default(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let json = serde_json::to_string(&albums).unwrap_or_else(|_| "[]".to_string());
+        QString::from(json.as_str())
+    }
+
+    fn library_artists_json(&self) -> QString {
+        let artists: Vec<ArtistDto> = self
+            .library
+            .as_ref()
+            .map(|svc| {
+                svc.snapshot()
+                    .artists
+                    .into_iter()
+                    .map(|a| ArtistDto {
+                        artist: a.artist,
+                        album_count: a.album_count,
+                        track_count: a.track_count,
+                        total_duration_secs: a.total_duration_secs,
+                        artwork_url: a
+                            .artwork_path
+                            .as_deref()
+                            .map(path_to_file_url)
+                            .unwrap_or_default(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let json = serde_json::to_string(&artists).unwrap_or_else(|_| "[]".to_string());
+        QString::from(json.as_str())
+    }
+
+    fn apply_track_info(
+        mut self: Pin<&mut Self>,
+        path: &Path,
+        info: &TrackAudioInfo,
+        artwork_url: &str,
+    ) {
         let fallback_title = path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -368,6 +753,8 @@ impl ffi::PlayerController {
             .set_current_file_path(QString::from(path_str.as_ref()));
         self.as_mut()
             .set_current_format(QString::from(info.codec_name.as_str()));
+        self.as_mut()
+            .set_current_artwork_url(QString::from(artwork_url));
         self.as_mut().set_sample_rate(info.sample_rate as i32);
         self.as_mut().set_channels(info.channels as i32);
         self.as_mut()
@@ -389,6 +776,7 @@ impl ffi::PlayerController {
         if self.eq_presets.iter().any(|preset| preset.name == requested) {
             self.as_mut()
                 .set_active_eq_preset(QString::from(requested.as_str()));
+            self.persist_current_settings();
         }
     }
 
@@ -399,12 +787,29 @@ impl ffi::PlayerController {
             ShuffleMode::Smart => ShuffleMode::Off,
         };
         self.as_mut().rust_mut().shuffle = next_mode;
-        let label = match next_mode {
-            ShuffleMode::Off => "Off",
-            ShuffleMode::Random => "Random",
-            ShuffleMode::Smart => "Smart",
+        self.as_mut()
+            .set_shuffle_mode(QString::from(shuffle_label(next_mode)));
+        self.persist_current_settings();
+    }
+
+    fn persist_current_settings(&self) {
+        let Some(svc) = self.library.as_ref() else {
+            return;
         };
-        self.as_mut().set_shuffle_mode(QString::from(label));
+        let mut settings = svc.settings();
+        settings.volume = *self.volume() as f32;
+        settings.playback_speed = *self.playback_speed();
+        settings.active_eq_preset = self.active_eq_preset().to_string();
+        settings.shuffle_mode = self.shuffle;
+        let _ = svc.update_settings_async(settings);
+    }
+}
+
+fn shuffle_label(mode: ShuffleMode) -> &'static str {
+    match mode {
+        ShuffleMode::Off => "Off",
+        ShuffleMode::Random => "Random",
+        ShuffleMode::Smart => "Smart",
     }
 }
 
@@ -413,7 +818,6 @@ pub(crate) fn normalize_local_path(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
     if let Some(rest) = trimmed.strip_prefix("file://") {
         let decoded = percent_decode(rest);
-        // Handle `file://localhost/path` and Windows `file:///C:/path`.
         let stripped = decoded.strip_prefix("localhost").unwrap_or(&decoded);
         let bytes = stripped.as_bytes();
         if bytes.len() >= 3
@@ -428,6 +832,34 @@ pub(crate) fn normalize_local_path(raw: &str) -> PathBuf {
     } else {
         PathBuf::from(trimmed)
     }
+}
+
+/// Converts a local filesystem path into a properly escaped `file://` URL for QML `Image`.
+pub(crate) fn path_to_file_url(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let mut encoded = String::with_capacity(raw.len() + 8);
+    if raw.starts_with('/') {
+        encoded.push_str("file://");
+    } else {
+        encoded.push_str("file:///");
+    }
+    for byte in raw.as_bytes() {
+        match *byte {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'/'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'~'
+            | b':' => encoded.push(*byte as char),
+            other => {
+                encoded.push_str(&format!("%{:02X}", other));
+            }
+        }
+    }
+    encoded
 }
 
 fn percent_decode(input: &str) -> String {
@@ -471,6 +903,7 @@ mod tests {
         assert_eq!(state.playback_speed, 1.0);
         assert_eq!(state.active_eq_preset.to_string(), "Flat");
         assert_eq!(state.eq_presets.len(), 7);
+        assert!(state.library.is_some());
     }
 
     #[test]
@@ -486,6 +919,14 @@ mod tests {
         assert_eq!(
             normalize_local_path("/tmp/direct.opus"),
             PathBuf::from("/tmp/direct.opus")
+        );
+    }
+
+    #[test]
+    fn encodes_local_paths_to_qml_file_urls() {
+        assert_eq!(
+            path_to_file_url(Path::new("/Users/test/My Art/cover #1.jpg")),
+            "file:///Users/test/My%20Art/cover%20%231.jpg"
         );
     }
 }

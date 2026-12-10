@@ -6,6 +6,7 @@
 
 pub mod audio;
 pub mod eq;
+pub mod library;
 pub mod playlist;
 pub mod queue;
 pub mod search;
@@ -17,6 +18,11 @@ pub use audio::{
     MIN_PLAYBACK_SPEED,
 };
 pub use eq::{EqBand, EqProfile, TEN_BAND_FREQUENCIES_HZ};
+pub use library::{
+    summarize_albums, summarize_artists, AlbumSummary, AppSettings, ArtistSummary, ArtworkCache,
+    IndexedTrack, LibraryError, LibraryService, LibrarySnapshot, LibraryStore, ScanStats,
+    StoragePaths,
+};
 pub use playlist::{Playlist, PlaylistTrackRef};
 pub use queue::{PlaybackQueue, ShuffleMode};
 pub use search::{SearchFilter, SearchResults, search_library};
