@@ -36,6 +36,8 @@ pub enum LibraryError {
     Sqlite(#[from] rusqlite::Error),
     #[error("json serialization error: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("equalizer profile error: {0}")]
+    EqProfile(#[from] crate::eq::EqProfileError),
     #[error("storage error: {0}")]
     Storage(String),
     #[error("library worker service has stopped")]

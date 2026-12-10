@@ -13,11 +13,15 @@ pub mod search;
 pub mod track;
 
 pub use audio::{
-    AudioDecoder, AudioEngine, AudioError, DecodedPacket, HeadlessSinkHandle, OutputSpec,
-    PlaybackSnapshot, PlaybackState, StreamingResampler, TrackAudioInfo, MAX_PLAYBACK_SPEED,
-    MIN_PLAYBACK_SPEED,
+    db_to_linear, profile_frequency_response_db, AudioDecoder, AudioEngine, AudioError,
+    BiquadCoeffs, DecodedPacket, HeadlessSinkHandle, OutputSpec, PlaybackSnapshot, PlaybackState,
+    SharedEqAtomics, StreamingResampler, TenBandEqProcessor, TrackAudioInfo, EQ_BAND_COUNT,
+    MAX_DSP_CHANNELS, MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED,
 };
-pub use eq::{EqBand, EqProfile, TEN_BAND_FREQUENCIES_HZ};
+pub use eq::{
+    EqBand, EqProfile, EqProfileBank, EqProfileError, EQ_MAX_GAIN_DB, EQ_MIN_GAIN_DB,
+    TEN_BAND_FREQUENCIES_HZ,
+};
 pub use library::{
     summarize_albums, summarize_artists, AlbumSummary, AppSettings, ArtistSummary, ArtworkCache,
     IndexedTrack, LibraryError, LibraryService, LibrarySnapshot, LibraryStore, ScanStats,

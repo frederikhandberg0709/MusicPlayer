@@ -6,7 +6,9 @@ use cpal::{FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
 use ringbuf::traits::Consumer;
 use ringbuf::HeapCons;
 
+use crate::audio::dsp::{TenBandEqProcessor, EQ_BAND_COUNT, MAX_DSP_CHANNELS};
 use crate::audio::AudioError;
+use crate::eq::{EqProfile, TEN_BAND_FREQUENCIES_HZ};
 
 /// Number of interleaved `f32` samples per lock-free ring buffer chunk.
 /// 512 samples = 256 stereo frames (~5.3 ms at 48 kHz).
@@ -51,6 +53,136 @@ pub struct OutputSpec {
     pub channels: usize,
 }
 
+/// Lock-free atomic EQ parameters shared between UI/control threads and the real-time audio callback.
+pub struct SharedEqAtomics {
+    pub generation: AtomicU64,
+    pub bypassed: AtomicBool,
+    pub preamp_db_bits: AtomicU32,
+    pub band_freq_bits: [AtomicU32; EQ_BAND_COUNT],
+    pub band_gain_bits: [AtomicU32; EQ_BAND_COUNT],
+    pub band_q_bits: [AtomicU32; EQ_BAND_COUNT],
+    pub limiter_gain_bits: AtomicU32,
+}
+
+impl SharedEqAtomics {
+    pub fn new() -> Self {
+        Self {
+            generation: AtomicU64::new(1),
+            bypassed: AtomicBool::new(false),
+            preamp_db_bits: AtomicU32::new(0.0_f32.to_bits()),
+            band_freq_bits: std::array::from_fn(|i| {
+                AtomicU32::new(TEN_BAND_FREQUENCIES_HZ[i].to_bits())
+            }),
+            band_gain_bits: std::array::from_fn(|_| AtomicU32::new(0.0_f32.to_bits())),
+            band_q_bits: std::array::from_fn(|_| AtomicU32::new(1.41_f32.to_bits())),
+            limiter_gain_bits: AtomicU32::new(1.0_f32.to_bits()),
+        }
+    }
+
+    pub fn apply_profile(&self, profile: &EqProfile) {
+        let preamp = if profile.preamp_db.is_finite() {
+            profile.preamp_db.clamp(-12.0, 12.0)
+        } else {
+            0.0
+        };
+        self.preamp_db_bits
+            .store(preamp.to_bits(), Ordering::Relaxed);
+
+        for i in 0..EQ_BAND_COUNT {
+            let (freq, gain, q) = match profile.bands.get(i) {
+                Some(b) => (
+                    if b.frequency_hz.is_finite() && b.frequency_hz > 0.0 {
+                        b.frequency_hz
+                    } else {
+                        TEN_BAND_FREQUENCIES_HZ[i]
+                    },
+                    if b.gain_db.is_finite() {
+                        b.gain_db.clamp(-12.0, 12.0)
+                    } else {
+                        0.0
+                    },
+                    if b.q_factor.is_finite() && b.q_factor > 0.0 {
+                        b.q_factor.clamp(0.1, 12.0)
+                    } else {
+                        1.41
+                    },
+                ),
+                None => (TEN_BAND_FREQUENCIES_HZ[i], 0.0, 1.41),
+            };
+            self.band_freq_bits[i].store(freq.to_bits(), Ordering::Relaxed);
+            self.band_gain_bits[i].store(gain.to_bits(), Ordering::Relaxed);
+            self.band_q_bits[i].store(q.to_bits(), Ordering::Relaxed);
+        }
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn set_preamp_db(&self, preamp_db: f32) {
+        let clamped = if preamp_db.is_finite() {
+            preamp_db.clamp(-12.0, 12.0)
+        } else {
+            0.0
+        };
+        self.preamp_db_bits
+            .store(clamped.to_bits(), Ordering::Relaxed);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn set_band_gain_db(&self, band_index: usize, gain_db: f32) {
+        if band_index >= EQ_BAND_COUNT {
+            return;
+        }
+        let clamped = if gain_db.is_finite() {
+            gain_db.clamp(-12.0, 12.0)
+        } else {
+            0.0
+        };
+        self.band_gain_bits[band_index].store(clamped.to_bits(), Ordering::Relaxed);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn set_bypassed(&self, bypassed: bool) {
+        self.bypassed.store(bypassed, Ordering::Relaxed);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn bypassed(&self) -> bool {
+        self.bypassed.load(Ordering::Acquire)
+    }
+
+    pub fn limiter_gain(&self) -> f32 {
+        f32::from_bits(self.limiter_gain_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+    }
+
+    pub fn read_targets(
+        &self,
+    ) -> (
+        f32,
+        [f32; EQ_BAND_COUNT],
+        [f32; EQ_BAND_COUNT],
+        [f32; EQ_BAND_COUNT],
+        bool,
+    ) {
+        let preamp = f32::from_bits(self.preamp_db_bits.load(Ordering::Relaxed));
+        let bypassed = self.bypassed.load(Ordering::Relaxed);
+        let freqs = std::array::from_fn(|i| {
+            f32::from_bits(self.band_freq_bits[i].load(Ordering::Relaxed))
+        });
+        let gains = std::array::from_fn(|i| {
+            f32::from_bits(self.band_gain_bits[i].load(Ordering::Relaxed))
+        });
+        let qs = std::array::from_fn(|i| {
+            f32::from_bits(self.band_q_bits[i].load(Ordering::Relaxed))
+        });
+        (preamp, freqs, gains, qs, bypassed)
+    }
+}
+
+impl Default for SharedEqAtomics {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Lock-free atomics shared between the transport worker, UI snapshot reader, and real-time audio callback.
 pub struct SharedOutputAtomics {
     pub playing: AtomicBool,
@@ -59,6 +191,7 @@ pub struct SharedOutputAtomics {
     pub speed_bits: AtomicU64,
     pub played_source_frame: AtomicU64,
     pub eof_epoch: AtomicU64,
+    pub eq: SharedEqAtomics,
 }
 
 impl SharedOutputAtomics {
@@ -70,6 +203,7 @@ impl SharedOutputAtomics {
             speed_bits: AtomicU64::new(1.0_f64.to_bits()),
             played_source_frame: AtomicU64::new(0),
             eof_epoch: AtomicU64::new(0),
+            eq: SharedEqAtomics::new(),
         }
     }
 
@@ -119,29 +253,50 @@ pub struct AudioOutputConsumer {
     current_chunk: Option<AudioChunk>,
     chunk_offset: usize,
     current_gain: f32,
+    eq: TenBandEqProcessor,
+    applied_eq_generation: u64,
 }
 
 impl AudioOutputConsumer {
     pub fn new(
         cons: HeapCons<AudioChunk>,
         atomics: Arc<SharedOutputAtomics>,
+        sample_rate: u32,
         channels: usize,
     ) -> Self {
+        let ch = channels.max(1);
+        let mut eq = TenBandEqProcessor::new(sample_rate, ch);
+        let eq_gen = atomics.eq.generation.load(Ordering::Acquire);
+        let (preamp, freqs, gains, qs, bypassed) = atomics.eq.read_targets();
+        eq.set_targets(preamp, &freqs, &gains, &qs, bypassed);
+        eq.snap_parameters();
+
         Self {
             cons,
             atomics,
-            channels: channels.max(1),
+            channels: ch,
             current_chunk: None,
             chunk_offset: 0,
             current_gain: 0.0,
+            eq,
+            applied_eq_generation: eq_gen,
         }
     }
 
-    /// Fills `output` with interleaved `f32` samples scaled by smoothly ramped volume.
+    /// Fills `output` with interleaved `f32` samples processed through the real-time 10-band EQ
+    /// and scaled by smoothly ramped master volume.
     pub fn render_into_f32(&mut self, output: &mut [f32]) {
         let target_epoch = self.atomics.active_epoch.load(Ordering::Acquire);
         let is_playing = self.atomics.playing.load(Ordering::Acquire);
         let target_vol = self.atomics.volume();
+
+        // Sync lock-free EQ target parameters whenever the UI/engine bumps generation.
+        let eq_gen = self.atomics.eq.generation.load(Ordering::Acquire);
+        if eq_gen != self.applied_eq_generation {
+            let (preamp, freqs, gains, qs, bypassed) = self.atomics.eq.read_targets();
+            self.eq.set_targets(preamp, &freqs, &gains, &qs, bypassed);
+            self.applied_eq_generation = eq_gen;
+        }
 
         // Always discard stale chunks from previous seeks/stops/tracks immediately.
         self.discard_stale_chunks(target_epoch);
@@ -161,8 +316,9 @@ impl AudioOutputConsumer {
 
         for frame_idx in 0..frames {
             let base = frame_idx * ch_count;
-            if let Some((chunk_frame_pos, sample_slice)) = self.next_frame_samples(target_epoch) {
+            if let Some((chunk_frame_pos, mut sample_slice)) = self.next_frame_samples(target_epoch) {
                 latest_source_frame = Some(chunk_frame_pos);
+                self.eq.process_frame(&mut sample_slice);
                 self.current_gain = approach(self.current_gain, target_vol, GAIN_STEP_PER_FRAME);
                 let gain = self.current_gain;
                 for ch in 0..ch_count {
@@ -182,6 +338,11 @@ impl AudioOutputConsumer {
             *sample = 0.0;
         }
 
+        self.atomics
+            .eq
+            .limiter_gain_bits
+            .store(self.eq.limiter_gain().to_bits(), Ordering::Relaxed);
+
         if let Some(frame_pos) = latest_source_frame {
             self.atomics
                 .played_source_frame
@@ -190,17 +351,22 @@ impl AudioOutputConsumer {
     }
 
     pub(crate) fn discard_stale_chunks(&mut self, target_epoch: u64) {
+        let mut flushed_any = false;
         if let Some(ref chunk) = self.current_chunk {
             if chunk.epoch < target_epoch {
                 self.current_chunk = None;
                 self.chunk_offset = 0;
                 self.current_gain = 0.0;
+                flushed_any = true;
             }
         }
 
         while self.current_chunk.is_none() {
             match self.cons.try_pop() {
-                Some(chunk) if chunk.epoch < target_epoch => continue,
+                Some(chunk) if chunk.epoch < target_epoch => {
+                    flushed_any = true;
+                    continue;
+                }
                 Some(chunk) => {
                     self.current_chunk = Some(chunk);
                     self.chunk_offset = 0;
@@ -209,10 +375,14 @@ impl AudioOutputConsumer {
                 None => break,
             }
         }
+
+        if flushed_any {
+            self.eq.reset_state();
+        }
     }
 
-    fn next_frame_samples(&mut self, target_epoch: u64) -> Option<(u64, [f32; 8])> {
-        let ch_count = self.channels.min(8);
+    fn next_frame_samples(&mut self, target_epoch: u64) -> Option<(u64, [f32; MAX_DSP_CHANNELS])> {
+        let ch_count = self.channels.min(MAX_DSP_CHANNELS);
 
         loop {
             if self.current_chunk.is_none() {
@@ -326,7 +496,7 @@ impl CpalSink {
             channels: stream_config.channels as usize,
         };
 
-        let consumer = AudioOutputConsumer::new(cons, atomics, spec.channels);
+        let consumer = AudioOutputConsumer::new(cons, atomics, spec.sample_rate, spec.channels);
 
         let stream = match sample_format {
             SampleFormat::F32 => build_typed_stream::<f32>(&device, &stream_config, consumer)?,
@@ -433,6 +603,7 @@ impl HeadlessSink {
         let consumer = Arc::new(Mutex::new(AudioOutputConsumer::new(
             cons,
             atomics,
+            spec.sample_rate,
             spec.channels,
         )));
         let handle = HeadlessSinkHandle {

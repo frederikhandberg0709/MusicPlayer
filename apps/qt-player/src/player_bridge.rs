@@ -7,9 +7,10 @@ use std::time::Instant;
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::{QList, QString, QVariant};
 use music_core::{
-    AppSettings, AudioEngine, EqProfile, IndexedTrack, LibraryService, PlaybackQueue,
-    PlaybackState, Playlist, RepeatMode, SearchFilter, SearchIndex, ShuffleMode, StoragePaths,
-    Track, TrackAudioInfo,
+    profile_frequency_response_db, AppSettings, AudioEngine, EqProfile, EqProfileBank,
+    IndexedTrack, LibraryService, PlaybackQueue, PlaybackState, Playlist, RepeatMode,
+    SearchFilter, SearchIndex, ShuffleMode, StoragePaths, Track, TrackAudioInfo, EQ_MAX_GAIN_DB,
+    EQ_MIN_GAIN_DB, TEN_BAND_FREQUENCIES_HZ,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -128,6 +129,28 @@ struct SearchResponseDto {
     albums: Vec<AlbumDto>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EqProfileDto {
+    name: String,
+    built_in: bool,
+    preamp_db: f32,
+    gains: [f32; 10],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EqStateDto {
+    active_name: String,
+    built_in: bool,
+    modified: bool,
+    bypassed: bool,
+    preamp_db: f32,
+    frequencies: [f32; 10],
+    gains: [f32; 10],
+    curve_db: Vec<f32>,
+}
+
 #[cxx_qt::bridge]
 mod ffi {
     unsafe extern "C++" {
@@ -157,6 +180,12 @@ mod ffi {
         #[qproperty(f64, volume)]
         #[qproperty(f64, playback_speed, cxx_name = "playbackSpeed")]
         #[qproperty(QString, active_eq_preset, cxx_name = "activeEqPreset")]
+        #[qproperty(bool, eq_bypassed, cxx_name = "eqBypassed")]
+        #[qproperty(f64, eq_preamp_db, cxx_name = "eqPreampDb")]
+        #[qproperty(bool, eq_active_built_in, cxx_name = "eqActiveBuiltIn")]
+        #[qproperty(bool, eq_modified, cxx_name = "eqModified")]
+        #[qproperty(f64, eq_limiter_reduction_db, cxx_name = "eqLimiterReductionDb")]
+        #[qproperty(i32, eq_revision, cxx_name = "eqRevision")]
         #[qproperty(QString, shuffle_mode, cxx_name = "shuffleMode")]
         #[qproperty(QString, repeat_mode, cxx_name = "repeatMode")]
         #[qproperty(bool, can_go_previous, cxx_name = "canGoPrevious")]
@@ -391,14 +420,54 @@ mod ffi {
             max_duration_secs: i32,
         ) -> QString;
 
-        // EQ
+        // EQ (10-band biquad DSP, presets, custom profiles & bypass)
         #[qinvokable]
         #[cxx_name = "eqPresetNames"]
         fn eq_preset_names(self: &PlayerController) -> QVariant;
 
         #[qinvokable]
+        #[cxx_name = "eqProfilesJson"]
+        fn eq_profiles_json(self: &PlayerController) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "eqStateJson"]
+        fn eq_state_json(self: &PlayerController) -> QString;
+
+        #[qinvokable]
         #[cxx_name = "selectEqPreset"]
         fn select_eq_preset(self: Pin<&mut PlayerController>, name: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "setEqBypass"]
+        fn set_eq_bypass(self: Pin<&mut PlayerController>, bypassed: bool);
+
+        #[qinvokable]
+        #[cxx_name = "setEqPreamp"]
+        fn set_eq_preamp(self: Pin<&mut PlayerController>, preamp_db: f64);
+
+        #[qinvokable]
+        #[cxx_name = "setEqBandGain"]
+        fn set_eq_band_gain(self: Pin<&mut PlayerController>, band_index: i32, gain_db: f64);
+
+        #[qinvokable]
+        #[cxx_name = "resetEqToActive"]
+        fn reset_eq_to_active(self: Pin<&mut PlayerController>);
+
+        #[qinvokable]
+        #[cxx_name = "createCustomEqProfile"]
+        fn create_custom_eq_profile(self: Pin<&mut PlayerController>, name: &QString) -> bool;
+
+        #[qinvokable]
+        #[cxx_name = "renameCustomEqProfile"]
+        fn rename_custom_eq_profile(
+            self: Pin<&mut PlayerController>,
+            old_name: &QString,
+            new_name: &QString,
+        ) -> bool;
+
+        #[qinvokable]
+        #[cxx_name = "deleteCustomEqProfile"]
+        fn delete_custom_eq_profile(self: Pin<&mut PlayerController>, name: &QString) -> bool;
     }
 }
 
@@ -420,6 +489,12 @@ pub struct PlayerControllerRust {
     volume: f64,
     playback_speed: f64,
     active_eq_preset: QString,
+    eq_bypassed: bool,
+    eq_preamp_db: f64,
+    eq_active_built_in: bool,
+    eq_modified: bool,
+    eq_limiter_reduction_db: f64,
+    eq_revision: i32,
     shuffle_mode: QString,
     repeat_mode: QString,
     can_go_previous: bool,
@@ -433,7 +508,9 @@ pub struct PlayerControllerRust {
     library_album_count: i32,
     library_artist_count: i32,
     library_revision: i32,
-    eq_presets: Vec<EqProfile>,
+    eq_bank: EqProfileBank,
+    current_eq_preamp: f32,
+    current_eq_gains: [f32; 10],
     queue: PlaybackQueue,
     search_index: Mutex<SearchIndex>,
     engine: Option<AudioEngine>,
@@ -452,12 +529,6 @@ impl Default for PlayerControllerRust {
 
 impl PlayerControllerRust {
     fn with_storage_paths(storage_paths: Option<StoragePaths>) -> Self {
-        let eq_presets = EqProfile::built_in_presets();
-        let default_eq = eq_presets
-            .first()
-            .map(|p| p.name.clone())
-            .unwrap_or_else(|| "Flat".to_string());
-
         let mut errors = Vec::new();
 
         let library = match storage_paths {
@@ -476,6 +547,16 @@ impl PlayerControllerRust {
             .map(|svc| svc.settings())
             .unwrap_or_default();
 
+        let eq_bank = EqProfileBank::from_custom(restored.custom_eq_profiles.clone());
+        let active_profile = eq_bank
+            .get(&restored.active_eq_preset)
+            .unwrap_or_else(|| EqProfile::built_in_by_name("Flat").expect("Flat preset"));
+        let active_eq_name = active_profile.name.clone();
+        let eq_active_built_in = active_profile.built_in;
+        let current_eq_preamp = active_profile.preamp_db;
+        let current_eq_gains = active_profile.ten_band_gains();
+        let eq_bypassed = restored.eq_bypassed;
+
         let initial_volume = if restored.volume.is_finite() {
             f64::from(restored.volume).clamp(0.0, 1.0)
         } else {
@@ -488,11 +569,6 @@ impl PlayerControllerRust {
         } else {
             1.0
         };
-        let active_eq_name = if eq_presets.iter().any(|p| p.name == restored.active_eq_preset) {
-            restored.active_eq_preset.clone()
-        } else {
-            default_eq
-        };
         let shuffle = restored.shuffle_mode;
         let repeat = restored.repeat_mode;
 
@@ -504,6 +580,8 @@ impl PlayerControllerRust {
             Ok(eng) => {
                 eng.set_volume(initial_volume as f32);
                 eng.set_playback_speed(initial_speed);
+                eng.set_eq_profile(&active_profile);
+                eng.set_eq_bypass(eq_bypassed);
                 Some(eng)
             }
             Err(err) => {
@@ -550,6 +628,12 @@ impl PlayerControllerRust {
             volume: initial_volume,
             playback_speed: initial_speed,
             active_eq_preset: QString::from(active_eq_name.as_str()),
+            eq_bypassed,
+            eq_preamp_db: f64::from(current_eq_preamp),
+            eq_active_built_in,
+            eq_modified: false,
+            eq_limiter_reduction_db: 0.0,
+            eq_revision: 1,
             shuffle_mode: QString::from(shuffle_label(shuffle)),
             repeat_mode: QString::from(repeat_label(repeat)),
             can_go_previous: false,
@@ -563,7 +647,9 @@ impl PlayerControllerRust {
             library_album_count: album_count,
             library_artist_count: artist_count,
             library_revision: rev as i32,
-            eq_presets,
+            eq_bank,
+            current_eq_preamp,
+            current_eq_gains,
             queue,
             search_index: Mutex::new(initial_index),
             engine,
@@ -910,6 +996,15 @@ impl ffi::PlayerController {
 
             if (*self.duration_secs() - snapshot.duration_secs).abs() > 1e-3 {
                 self.as_mut().set_duration_secs(snapshot.duration_secs);
+            }
+
+            let reduction_db = if snapshot.limiter_gain < 0.999 {
+                20.0 * f64::from(snapshot.limiter_gain.max(1e-4)).log10()
+            } else {
+                0.0
+            };
+            if (*self.eq_limiter_reduction_db() - reduction_db).abs() > 0.05 {
+                self.as_mut().set_eq_limiter_reduction_db(reduction_db);
             }
 
             if let Some(err) = snapshot.last_error {
@@ -1676,25 +1771,286 @@ impl ffi::PlayerController {
     }
 
     // -------------------------------------------------------------------------
-    // EQ & Internal Helpers
+    // EQ (10-Band Real-Time DSP, Built-In Presets, Custom Profiles & Bypass)
     // -------------------------------------------------------------------------
 
     fn eq_preset_names(&self) -> QVariant {
-        let list: QList<QVariant> = self
-            .eq_presets
+        let all = self.eq_bank.all_profiles();
+        let list: QList<QVariant> = all
             .iter()
             .map(|preset| QVariant::from(&QString::from(preset.name.as_str())))
             .collect();
         QVariant::from(&list)
     }
 
+    fn eq_profiles_json(&self) -> QString {
+        let dtos: Vec<EqProfileDto> = self
+            .eq_bank
+            .all_profiles()
+            .into_iter()
+            .map(|p| EqProfileDto {
+                gains: p.ten_band_gains(),
+                name: p.name,
+                built_in: p.built_in,
+                preamp_db: p.preamp_db,
+            })
+            .collect();
+        let json = serde_json::to_string(&dtos).unwrap_or_else(|_| "[]".to_string());
+        QString::from(json.as_str())
+    }
+
+    fn eq_state_json(&self) -> QString {
+        let active_profile = EqProfile::from_ten_band_gains(
+            self.active_eq_preset().to_string(),
+            self.current_eq_preamp,
+            self.current_eq_gains,
+            *self.eq_active_built_in(),
+        );
+        let curve_db = sample_eq_response_curve(&active_profile, 64, 48_000.0);
+        let dto = EqStateDto {
+            active_name: self.active_eq_preset().to_string(),
+            built_in: *self.eq_active_built_in(),
+            modified: *self.eq_modified(),
+            bypassed: *self.eq_bypassed(),
+            preamp_db: self.current_eq_preamp,
+            frequencies: TEN_BAND_FREQUENCIES_HZ,
+            gains: self.current_eq_gains,
+            curve_db,
+        };
+        let json = serde_json::to_string(&dto).unwrap_or_else(|_| "{}".to_string());
+        QString::from(json.as_str())
+    }
+
     fn select_eq_preset(mut self: Pin<&mut Self>, name: &QString) {
         let requested = name.to_string();
-        if self.eq_presets.iter().any(|preset| preset.name == requested) {
-            self.as_mut()
-                .set_active_eq_preset(QString::from(requested.as_str()));
+        let Some(profile) = self.eq_bank.get(&requested) else {
+            return;
+        };
+        self.as_mut().apply_eq_profile_live(&profile, false);
+        self.persist_current_settings();
+    }
+
+    fn set_eq_bypass(mut self: Pin<&mut Self>, bypassed: bool) {
+        if let Some(engine) = self.engine.as_ref() {
+            engine.set_eq_bypass(bypassed);
+        }
+        if *self.eq_bypassed() != bypassed {
+            self.as_mut().set_eq_bypassed(bypassed);
+            self.as_mut().bump_eq_revision();
             self.persist_current_settings();
         }
+    }
+
+    fn set_eq_preamp(mut self: Pin<&mut Self>, preamp_db: f64) {
+        let clamped = if preamp_db.is_finite() {
+            (preamp_db as f32).clamp(EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB)
+        } else {
+            0.0
+        };
+        if let Some(engine) = self.engine.as_ref() {
+            engine.set_eq_preamp_db(clamped);
+        }
+        self.as_mut().rust_mut().current_eq_preamp = clamped;
+        self.as_mut().set_eq_preamp_db(f64::from(clamped));
+        self.as_mut().handle_live_eq_edit();
+    }
+
+    fn set_eq_band_gain(mut self: Pin<&mut Self>, band_index: i32, gain_db: f64) {
+        if !(0..10).contains(&band_index) {
+            return;
+        }
+        let idx = band_index as usize;
+        let clamped = if gain_db.is_finite() {
+            (gain_db as f32).clamp(EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB)
+        } else {
+            0.0
+        };
+        if let Some(engine) = self.engine.as_ref() {
+            engine.set_eq_band_gain_db(idx, clamped);
+        }
+        self.as_mut().rust_mut().current_eq_gains[idx] = clamped;
+        self.as_mut().handle_live_eq_edit();
+    }
+
+    fn reset_eq_to_active(mut self: Pin<&mut Self>) {
+        let active_name = self.active_eq_preset().to_string();
+        if *self.eq_active_built_in() {
+            if let Some(profile) = self.eq_bank.get(&active_name) {
+                self.as_mut().apply_eq_profile_live(&profile, false);
+            }
+        } else {
+            // For custom profiles, reset sliders to 0 dB flat and persist.
+            self.as_mut().rust_mut().current_eq_preamp = 0.0;
+            self.as_mut().rust_mut().current_eq_gains = [0.0; 10];
+            self.as_mut().set_eq_preamp_db(0.0);
+            let flat_copy = EqProfile::from_ten_band_gains(&active_name, 0.0, [0.0; 10], false);
+            if let Some(engine) = self.engine.as_ref() {
+                engine.set_eq_profile(&flat_copy);
+            }
+            self.as_mut().handle_live_eq_edit();
+        }
+    }
+
+    fn create_custom_eq_profile(mut self: Pin<&mut Self>, name: &QString) -> bool {
+        let requested = name.to_string();
+        let preamp = self.current_eq_preamp;
+        let gains = self.current_eq_gains;
+
+        let created = match self.library.as_ref() {
+            Some(svc) => svc
+                .create_custom_eq_profile(&requested, preamp, gains)
+                .map_err(|e| e.to_string()),
+            None => self
+                .as_mut()
+                .rust_mut()
+                .eq_bank
+                .create_custom(&requested, preamp, gains)
+                .map_err(|e| e.to_string()),
+        };
+
+        match created {
+            Ok(profile) => {
+                if let Some(svc) = self.library.as_ref() {
+                    let custom = svc.settings().custom_eq_profiles;
+                    self.as_mut().rust_mut().eq_bank = EqProfileBank::from_custom(custom);
+                }
+                self.as_mut().apply_eq_profile_live(&profile, false);
+                self.as_mut().set_error_message(QString::from(""));
+                true
+            }
+            Err(msg) => {
+                self.as_mut().set_error_message(QString::from(msg.as_str()));
+                false
+            }
+        }
+    }
+
+    fn rename_custom_eq_profile(
+        mut self: Pin<&mut Self>,
+        old_name: &QString,
+        new_name: &QString,
+    ) -> bool {
+        let old_str = old_name.to_string();
+        let new_str = new_name.to_string();
+
+        let renamed = match self.library.as_ref() {
+            Some(svc) => svc
+                .rename_custom_eq_profile(&old_str, &new_str)
+                .map_err(|e| e.to_string()),
+            None => self
+                .as_mut()
+                .rust_mut()
+                .eq_bank
+                .rename_custom(&old_str, &new_str)
+                .map_err(|e| e.to_string()),
+        };
+
+        match renamed {
+            Ok(profile) => {
+                if let Some(svc) = self.library.as_ref() {
+                    let custom = svc.settings().custom_eq_profiles;
+                    self.as_mut().rust_mut().eq_bank = EqProfileBank::from_custom(custom);
+                }
+                if self
+                    .active_eq_preset()
+                    .to_string()
+                    .eq_ignore_ascii_case(old_str.trim())
+                {
+                    self.as_mut()
+                        .set_active_eq_preset(QString::from(profile.name.as_str()));
+                }
+                self.as_mut().bump_eq_revision();
+                self.as_mut().set_error_message(QString::from(""));
+                true
+            }
+            Err(msg) => {
+                self.as_mut().set_error_message(QString::from(msg.as_str()));
+                false
+            }
+        }
+    }
+
+    fn delete_custom_eq_profile(mut self: Pin<&mut Self>, name: &QString) -> bool {
+        let target = name.to_string();
+
+        let deleted = match self.library.as_ref() {
+            Some(svc) => svc
+                .delete_custom_eq_profile(&target)
+                .map_err(|e| e.to_string()),
+            None => self
+                .as_mut()
+                .rust_mut()
+                .eq_bank
+                .delete_custom(&target)
+                .map_err(|e| e.to_string()),
+        };
+
+        match deleted {
+            Ok(()) => {
+                if let Some(svc) = self.library.as_ref() {
+                    let custom = svc.settings().custom_eq_profiles;
+                    self.as_mut().rust_mut().eq_bank = EqProfileBank::from_custom(custom);
+                }
+                if self
+                    .active_eq_preset()
+                    .to_string()
+                    .eq_ignore_ascii_case(target.trim())
+                {
+                    if let Some(flat) = EqProfile::built_in_by_name("Flat") {
+                        self.as_mut().apply_eq_profile_live(&flat, false);
+                    }
+                } else {
+                    self.as_mut().bump_eq_revision();
+                }
+                self.as_mut().set_error_message(QString::from(""));
+                true
+            }
+            Err(msg) => {
+                self.as_mut().set_error_message(QString::from(msg.as_str()));
+                false
+            }
+        }
+    }
+
+    fn apply_eq_profile_live(mut self: Pin<&mut Self>, profile: &EqProfile, modified: bool) {
+        if let Some(engine) = self.engine.as_ref() {
+            engine.set_eq_profile(profile);
+        }
+        let gains = profile.ten_band_gains();
+        self.as_mut().rust_mut().current_eq_preamp = profile.preamp_db;
+        self.as_mut().rust_mut().current_eq_gains = gains;
+        self.as_mut()
+            .set_active_eq_preset(QString::from(profile.name.as_str()));
+        self.as_mut().set_eq_preamp_db(f64::from(profile.preamp_db));
+        self.as_mut().set_eq_active_built_in(profile.built_in);
+        self.as_mut().set_eq_modified(modified);
+        self.as_mut().bump_eq_revision();
+    }
+
+    fn handle_live_eq_edit(mut self: Pin<&mut Self>) {
+        if *self.eq_active_built_in() {
+            // Never mutate built-in presets; mark live tweaks as unsaved until saved as custom.
+            if !*self.eq_modified() {
+                self.as_mut().set_eq_modified(true);
+            }
+            self.as_mut().bump_eq_revision();
+        } else {
+            let active_name = self.active_eq_preset().to_string();
+            let preamp = self.current_eq_preamp;
+            let gains = self.current_eq_gains;
+            let _ = self
+                .as_mut()
+                .rust_mut()
+                .eq_bank
+                .update_custom(&active_name, preamp, gains);
+            self.as_mut().bump_eq_revision();
+            self.persist_current_settings();
+        }
+    }
+
+    fn bump_eq_revision(mut self: Pin<&mut Self>) {
+        let next = self.eq_revision.wrapping_add(1);
+        self.as_mut().set_eq_revision(next);
     }
 
     fn play_track_by_id(mut self: Pin<&mut Self>, track_id: Uuid) -> bool {
@@ -1846,10 +2202,25 @@ impl ffi::PlayerController {
         settings.volume = *self.volume() as f32;
         settings.playback_speed = *self.playback_speed();
         settings.active_eq_preset = self.active_eq_preset().to_string();
+        settings.eq_bypassed = *self.eq_bypassed();
+        settings.custom_eq_profiles = self.eq_bank.custom_profiles().to_vec();
         settings.shuffle_mode = self.queue.shuffle();
         settings.repeat_mode = self.queue.repeat();
         let _ = svc.update_settings_async(settings);
     }
+}
+
+fn sample_eq_response_curve(profile: &EqProfile, points: usize, sample_rate: f64) -> Vec<f32> {
+    let min_log = 20.0_f64.ln();
+    let max_log = 20_000.0_f64.ln();
+    let denom = (points.saturating_sub(1)).max(1) as f64;
+    (0..points)
+        .map(|i| {
+            let t = i as f64 / denom;
+            let freq = (min_log + t * (max_log - min_log)).exp();
+            profile_frequency_response_db(profile, freq, sample_rate) as f32
+        })
+        .collect()
 }
 
 fn summarize_playlist_dto(playlist: &Playlist, tracks: &[IndexedTrack]) -> PlaylistSummaryDto {
@@ -1979,10 +2350,13 @@ mod tests {
         assert_eq!(state.volume, 1.0);
         assert_eq!(state.playback_speed, 1.0);
         assert_eq!(state.active_eq_preset.to_string(), "Flat");
+        assert!(!state.eq_bypassed);
+        assert!(state.eq_active_built_in);
+        assert!(!state.eq_modified);
         assert_eq!(state.repeat_mode.to_string(), "Off");
         assert_eq!(state.shuffle_mode.to_string(), "Off");
         assert_eq!(state.queue_count, 0);
-        assert_eq!(state.eq_presets.len(), 7);
+        assert_eq!(state.eq_bank.all_profiles().len(), 7);
         assert!(state.library.is_some());
     }
 

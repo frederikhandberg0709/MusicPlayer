@@ -5,6 +5,7 @@
 //! headlessly via `cargo test`.
 
 pub mod decoder;
+pub mod dsp;
 pub mod engine;
 pub mod output;
 pub mod resample;
@@ -13,8 +14,14 @@ use std::path::PathBuf;
 use thiserror::Error;
 
 pub use decoder::{AudioDecoder, DecodedPacket, TrackAudioInfo};
+pub use dsp::{
+    db_to_linear, profile_frequency_response_db, BiquadCoeffs, TenBandEqProcessor, EQ_BAND_COUNT,
+    MAX_DSP_CHANNELS,
+};
 pub use engine::{AudioEngine, PlaybackSnapshot, PlaybackState};
-pub use output::{AudioSink, CpalSink, HeadlessSink, HeadlessSinkHandle, OutputSpec};
+pub use output::{
+    AudioSink, CpalSink, HeadlessSink, HeadlessSinkHandle, OutputSpec, SharedEqAtomics,
+};
 pub use resample::{
     remix_interleaved_to_channels, StreamingResampler, MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED,
 };

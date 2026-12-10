@@ -14,6 +14,7 @@ use crate::library::storage::{
     canonicalize_or_normalize, summarize_albums, summarize_artists, AlbumSummary, AppSettings,
     ArtistSummary, IndexedTrack, LibraryStore, StoragePaths,
 };
+use crate::eq::{EqProfile, EqProfileBank};
 use crate::library::LibraryError;
 use crate::playlist::Playlist;
 use crate::track::{AudioFormat, TrackFingerprint};
@@ -266,6 +267,73 @@ impl LibraryService {
             })
             .map_err(|_| LibraryError::ServiceStopped)?;
         rx.recv().map_err(|_| LibraryError::ServiceStopped)?
+    }
+
+    /// Returns all 7 immutable built-in EQ presets followed by persisted custom EQ profiles.
+    pub fn all_eq_profiles(&self) -> Vec<EqProfile> {
+        let settings = self.settings();
+        EqProfileBank::from_custom(settings.custom_eq_profiles).all_profiles()
+    }
+
+    /// Creates and persists a new custom 10-band EQ profile without altering built-in presets.
+    pub fn create_custom_eq_profile(
+        &self,
+        name: &str,
+        preamp_db: f32,
+        gains_db: [f32; 10],
+    ) -> Result<EqProfile, LibraryError> {
+        let mut settings = self.settings();
+        let mut bank = EqProfileBank::from_custom(settings.custom_eq_profiles);
+        let created = bank.create_custom(name, preamp_db, gains_db)?;
+        settings.custom_eq_profiles = bank.custom_profiles().to_vec();
+        settings.active_eq_preset = created.name.clone();
+        self.update_settings_blocking(settings)?;
+        Ok(created)
+    }
+
+    /// Updates an existing custom 10-band EQ profile and persists it to `settings.json`.
+    pub fn update_custom_eq_profile(
+        &self,
+        name: &str,
+        preamp_db: f32,
+        gains_db: [f32; 10],
+    ) -> Result<EqProfile, LibraryError> {
+        let mut settings = self.settings();
+        let mut bank = EqProfileBank::from_custom(settings.custom_eq_profiles);
+        let updated = bank.update_custom(name, preamp_db, gains_db)?;
+        settings.custom_eq_profiles = bank.custom_profiles().to_vec();
+        self.update_settings_blocking(settings)?;
+        Ok(updated)
+    }
+
+    /// Renames an existing custom EQ profile and persists the change to `settings.json`.
+    pub fn rename_custom_eq_profile(
+        &self,
+        old_name: &str,
+        new_name: &str,
+    ) -> Result<EqProfile, LibraryError> {
+        let mut settings = self.settings();
+        let mut bank = EqProfileBank::from_custom(settings.custom_eq_profiles);
+        let renamed = bank.rename_custom(old_name, new_name)?;
+        settings.custom_eq_profiles = bank.custom_profiles().to_vec();
+        if settings.active_eq_preset.eq_ignore_ascii_case(old_name.trim()) {
+            settings.active_eq_preset = renamed.name.clone();
+        }
+        self.update_settings_blocking(settings)?;
+        Ok(renamed)
+    }
+
+    /// Deletes a custom EQ profile and persists the change (falling back to "Flat" if active).
+    pub fn delete_custom_eq_profile(&self, name: &str) -> Result<(), LibraryError> {
+        let mut settings = self.settings();
+        let mut bank = EqProfileBank::from_custom(settings.custom_eq_profiles);
+        bank.delete_custom(name)?;
+        settings.custom_eq_profiles = bank.custom_profiles().to_vec();
+        if settings.active_eq_preset.eq_ignore_ascii_case(name.trim()) {
+            settings.active_eq_preset = "Flat".to_string();
+        }
+        self.update_settings_blocking(settings)?;
+        Ok(())
     }
 
     /// Persists virtual playlists to `playlists.json` and waits for completion.

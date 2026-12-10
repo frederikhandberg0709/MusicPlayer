@@ -16,6 +16,7 @@ use crate::audio::output::{
 };
 use crate::audio::resample::{remix_interleaved_to_channels, StreamingResampler};
 use crate::audio::AudioError;
+use crate::eq::EqProfile;
 
 /// Transport state of the audio playback engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +53,8 @@ pub struct PlaybackSnapshot {
     pub duration_secs: f64,
     pub volume: f32,
     pub playback_speed: f64,
+    pub eq_bypassed: bool,
+    pub limiter_gain: f32,
     pub track_info: Option<TrackAudioInfo>,
     pub last_error: Option<String>,
     pub eof_reached: bool,
@@ -257,6 +260,34 @@ impl AudioEngine {
         self.atomics.speed()
     }
 
+    /// Applies a full 10-band EQ profile (preamp + band frequencies/gains/Q) lock-free to live audio.
+    pub fn set_eq_profile(&self, profile: &EqProfile) {
+        self.atomics.eq.apply_profile(profile);
+    }
+
+    /// Updates a single EQ band's gain (dB) lock-free with parameter smoothing in the audio callback.
+    pub fn set_eq_band_gain_db(&self, band_index: usize, gain_db: f32) {
+        self.atomics.eq.set_band_gain_db(band_index, gain_db);
+    }
+
+    /// Updates the EQ preamp gain (dB) lock-free with parameter smoothing in the audio callback.
+    pub fn set_eq_preamp_db(&self, preamp_db: f32) {
+        self.atomics.eq.set_preamp_db(preamp_db);
+    }
+
+    /// Enables or disables real-time EQ bypass (smoothly crossfaded with zero clicks).
+    pub fn set_eq_bypass(&self, bypassed: bool) {
+        self.atomics.eq.set_bypassed(bypassed);
+    }
+
+    pub fn eq_bypass(&self) -> bool {
+        self.atomics.eq.bypassed()
+    }
+
+    pub fn eq_limiter_gain(&self) -> f32 {
+        self.atomics.eq.limiter_gain()
+    }
+
     pub fn state(&self) -> PlaybackState {
         PlaybackState::from_u8(self.state_atomic.load(Ordering::Acquire))
     }
@@ -293,6 +324,8 @@ impl AudioEngine {
         }
 
         let eof_reached = self.eof_atomic.load(Ordering::Acquire);
+        let eq_bypassed = self.atomics.eq.bypassed();
+        let limiter_gain = self.atomics.eq.limiter_gain();
 
         PlaybackSnapshot {
             state,
@@ -300,6 +333,8 @@ impl AudioEngine {
             duration_secs,
             volume,
             playback_speed,
+            eq_bypassed,
+            limiter_gain,
             track_info,
             last_error,
             eof_reached,

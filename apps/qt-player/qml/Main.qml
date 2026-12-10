@@ -411,8 +411,12 @@ ApplicationWindow {
                     }
 
                     Label {
-                        text: qsTr("EQ: %1").arg(player.activeEqPreset)
-                        color: "#9CA3AF"
+                        text: player.eqBypassed
+                              ? qsTr("EQ: Bypassed")
+                              : (player.eqModified
+                                 ? qsTr("EQ: %1*").arg(player.activeEqPreset)
+                                 : qsTr("EQ: %1").arg(player.activeEqPreset))
+                        color: player.eqBypassed ? "#6B7280" : "#9CA3AF"
                         font.pixelSize: 12
                     }
                 }
@@ -1081,26 +1085,14 @@ ApplicationWindow {
                         }
                     }
 
-                    // Quick EQ preset selector on the Equalizer tab
-                    Flow {
+                    // Interactive 10-Band Equalizer & Real-Time DSP Tab (Milestone 4)
+                    EqualizerView {
+                        id: equalizerView
                         visible: window.activeTab === 3
                         Layout.fillWidth: true
-                        spacing: 8
-
-                        Repeater {
-                            model: player.eqPresetNames()
-                            delegate: Button {
-                                required property string modelData
-                                text: modelData
-                                highlighted: player.activeEqPreset === modelData
-                                onClicked: player.selectEqPreset(modelData)
-                            }
-                        }
-                    }
-
-                    Item {
-                        visible: window.activeTab === 3
                         Layout.fillHeight: true
+                        player: player
+                        isCompact: window.isCompact
                     }
                 }
             }

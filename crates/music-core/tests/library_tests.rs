@@ -227,6 +227,7 @@ fn multi_folder_incremental_indexing_artwork_dedup_and_storage_round_trip() {
         volume: 0.65,
         playback_speed: 1.25,
         active_eq_preset: "Rock".to_string(),
+        eq_bypassed: false,
         shuffle_mode: ShuffleMode::Smart,
         repeat_mode: RepeatMode::All,
         custom_eq_profiles: vec![custom_eq],
