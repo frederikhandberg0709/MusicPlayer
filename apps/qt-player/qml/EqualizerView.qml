@@ -58,6 +58,12 @@ Item {
                 responseCanvas.requestPaint()
             }
         }
+        // Cover-art accent drifting between songs
+        function onAccentChanged() {
+            if (responseCanvas) {
+                responseCanvas.requestPaint()
+            }
+        }
     }
 
     Component.onCompleted: refreshEq()

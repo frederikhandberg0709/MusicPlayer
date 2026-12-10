@@ -12,6 +12,55 @@ QtObject {
     readonly property bool isOled: mode === "oled-black"
     readonly property bool isDark: !isLight && !isOled
 
+    // Cover-art colors ("#RRGGBB", or "" when the current track has no colorful artwork).
+    // Every accent token below takes its hue from these, so buttons, tabs, sliders and the
+    // waveform match the album that is playing. Without artwork they fall back to violet/pink.
+    property string artworkAccent: ""
+    property string artworkAccentAlt: ""
+
+    readonly property color defaultSeed: "#8B5CF6"
+    readonly property color defaultSeedAlt: "#EC4899"
+    property color seed: artworkAccent.length > 0 ? artworkAccent : defaultSeed
+    property color seedAlt: artworkAccentAlt.length > 0 ? artworkAccentAlt
+                          : (artworkAccent.length > 0 ? artworkAccent : defaultSeedAlt)
+    // Drift between songs together with the artwork crossfade.
+    Behavior on seed { ColorAnimation { duration: 700; easing.type: Easing.InOutQuad } }
+    Behavior on seedAlt { ColorAnimation { duration: 700; easing.type: Easing.InOutQuad } }
+
+    function _linear(c) {
+        return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
+    }
+    function luminance(c) {
+        return 0.2126 * _linear(c.r) + 0.7152 * _linear(c.g) + 0.0722 * _linear(c.b)
+    }
+    function withAlpha(c, a) {
+        return Qt.rgba(c.r, c.g, c.b, a)
+    }
+    // Re-tints a design token with the seed's hue. Lightness is solved so the result has the same
+    // luminance as the token, so contrast (e.g. white icons on the play button) holds for any hue.
+    // Saturation follows the token, toned down a little for muted covers.
+    function tint(seedColor, defaultSeedColor, tokenValue) {
+        // Hex strings stay strings inside JS; Qt.tint with a transparent overlay turns them into a color.
+        const token = Qt.tint(tokenValue, "transparent")
+        if (Qt.colorEqual(seedColor, defaultSeedColor))
+            return token
+        const hue = seedColor.hslHue < 0 ? 0 : seedColor.hslHue
+        const sat = token.hslSaturation * Math.max(0.55, Math.min(1, seedColor.hslSaturation / 0.7))
+        const target = luminance(token)
+        let lo = 0
+        let hi = 1
+        for (let i = 0; i < 14; ++i) {
+            const mid = (lo + hi) / 2
+            if (luminance(Qt.hsla(hue, sat, mid, 1)) < target)
+                lo = mid
+            else
+                hi = mid
+        }
+        return Qt.hsla(hue, sat, (lo + hi) / 2, token.a)
+    }
+    function tintA(token) { return tint(seed, defaultSeed, token) }
+    function tintB(token) { return tint(seedAlt, defaultSeedAlt, token) }
+
     // Shape
     readonly property int radiusSm: 6
     readonly property int radiusMd: 10
@@ -43,27 +92,27 @@ QtObject {
     // Borders & hairlines
     readonly property color borderSubtle: isLight ? "#DEDAEA" : (isOled ? "#1A1A24" : "#22222F")
     readonly property color borderStrong: isLight ? "#B9B3CC" : (isOled ? "#2C2C3A" : "#34344A")
-    readonly property color borderAccent: isLight ? "#7C3AED" : (isOled ? "#A78BFA" : "#8B5CF6")
+    readonly property color borderAccent: tintA(isLight ? "#7C3AED" : (isOled ? "#A78BFA" : "#8B5CF6"))
     readonly property color borderGlass: isLight ? "#1A0F0A2A" : "#14FFFFFF"
 
     // Typography
     readonly property color textPrimary: isLight ? "#17142B" : (isOled ? "#FFFFFF" : "#F5F4FA")
     readonly property color textSecondary: isLight ? "#565170" : (isOled ? "#A6A3B8" : "#A3A1B8")
     readonly property color textMuted: isLight ? "#79749A" : (isOled ? "#74718A" : "#6F6C88")
-    readonly property color textAccent: isLight ? "#6D28D9" : (isOled ? "#C4B5FD" : "#C4B5FD")
+    readonly property color textAccent: tintA(isLight ? "#6D28D9" : "#C4B5FD")
     readonly property color textOnAccent: "#FFFFFF"
 
-    // Interactive accent: electric violet -> hot pink gradient
-    readonly property color accent: isLight ? "#7C3AED" : "#8B5CF6"
-    readonly property color accentAlt: isLight ? "#DB2777" : "#EC4899"
-    readonly property color accentBright: isLight ? "#6D28D9" : "#A78BFA"
-    readonly property color accentSubtle: isLight ? "#EDE6FD" : (isOled ? "#150F28" : "#211A38")
-    readonly property color accentGlow: isLight ? "#997C3AED" : "#CC8B5CF6"
-    readonly property color navSelected: isLight ? "#1F7C3AED" : "#268B5CF6"
+    // Interactive accent: a gradient between the two cover colors (default: electric violet -> hot pink)
+    readonly property color accent: tintA(isLight ? "#7C3AED" : "#8B5CF6")
+    readonly property color accentAlt: tintB(isLight ? "#DB2777" : "#EC4899")
+    readonly property color accentBright: tintA(isLight ? "#6D28D9" : "#A78BFA")
+    readonly property color accentSubtle: tintA(isLight ? "#EDE6FD" : (isOled ? "#150F28" : "#211A38"))
+    readonly property color accentGlow: withAlpha(accent, isLight ? 0.6 : 0.8)
+    readonly property color navSelected: withAlpha(accent, isLight ? 0.12 : 0.15)
 
     // Format badges
-    readonly property color badgeLosslessBg: isLight ? "#1A7C3AED" : "#1F8B5CF6"
-    readonly property color badgeLosslessText: isLight ? "#6D28D9" : "#C4B5FD"
+    readonly property color badgeLosslessBg: withAlpha(accent, isLight ? 0.10 : 0.12)
+    readonly property color badgeLosslessText: textAccent
     readonly property color badgeFormatBg: isLight ? "#0F0F0A2A" : "#12FFFFFF"
     readonly property color badgeFormatText: isLight ? "#565170" : "#A3A1B8"
 
@@ -76,16 +125,17 @@ QtObject {
     readonly property color warningText: isLight ? "#B45309" : "#FBBF24"
 
     // Waveform & EQ visualization
-    readonly property color waveformPlayed: isLight ? "#7C3AED" : "#A78BFA"
-    readonly property color waveformPlayedAlt: isLight ? "#DB2777" : "#F472B6"
+    readonly property color waveformPlayed: tintA(isLight ? "#7C3AED" : "#A78BFA")
+    readonly property color waveformPlayedAlt: tintB(isLight ? "#DB2777" : "#F472B6")
     readonly property color waveformUnplayed: isLight ? "#D6D1E6" : (isOled ? "#23222F" : "#2C2B3D")
-    readonly property color waveformHover: isLight ? "#A78BFA" : "#6D5BA8"
+    readonly property color waveformHover: tintA(isLight ? "#A78BFA" : "#6D5BA8")
     readonly property color waveformPlayhead: isLight ? "#17142B" : "#FFFFFF"
     readonly property color eqGridZero: isLight ? "#9C97B3" : "#3E3C55"
     readonly property color eqGridMinor: isLight ? "#E4E0EF" : (isOled ? "#16151F" : "#1F1F2C")
-    readonly property string eqFillActive: isLight ? "rgba(124, 58, 237, 0.16)" : "rgba(139, 92, 246, 0.20)"
+    readonly property string eqFillActive: "rgba(" + Math.round(accent.r * 255) + ", " + Math.round(accent.g * 255) + ", "
+                                           + Math.round(accent.b * 255) + ", " + (isLight ? 0.16 : 0.20) + ")"
     readonly property string eqFillBypassed: isLight ? "rgba(100, 116, 139, 0.14)" : "rgba(156, 163, 175, 0.14)"
-    readonly property color focusRing: isLight ? "#7C3AED" : "#A78BFA"
+    readonly property color focusRing: tintA(isLight ? "#7C3AED" : "#A78BFA")
 
     // Control palette helpers for Qt Quick Controls
     readonly property color controlButton: isLight ? "#E9E6F3" : (isOled ? "#14141D" : "#1F1F2C")

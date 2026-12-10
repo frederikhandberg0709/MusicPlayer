@@ -79,6 +79,13 @@ FocusScope {
         function onModeChanged() {
             waveCanvas.requestPaint()
         }
+        // Cover-art accent drifting between songs
+        function onWaveformPlayedChanged() {
+            waveCanvas.requestPaint()
+        }
+        function onWaveformPlayedAltChanged() {
+            waveCanvas.requestPaint()
+        }
     }
 
     // Subtle keyboard focus ring

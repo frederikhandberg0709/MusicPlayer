@@ -31,6 +31,8 @@ ApplicationWindow {
     ThemePalette {
         id: theme
         mode: player.themeMode
+        artworkAccent: player.artworkAccent || ""
+        artworkAccentAlt: player.artworkAccentAlt || ""
     }
     // Use inside delegates: there `theme: theme` would bind a component's own `theme` property to itself.
     readonly property var themeRef: theme
@@ -1754,16 +1756,6 @@ ApplicationWindow {
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 6
-
-                        IconButton {
-                            anchors.verticalCenter: parent.verticalCenter
-                            theme: theme
-                            icon: "stop"
-                            iconSize: 14
-                            enabled: player.hasTrack && player.playbackState !== "Stopped"
-                            tooltip: qsTr("Stop playback")
-                            onClicked: player.stop()
-                        }
 
                         IconButton {
                             anchors.verticalCenter: parent.verticalCenter

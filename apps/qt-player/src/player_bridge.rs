@@ -8,7 +8,7 @@ use std::time::Instant;
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::{QList, QString, QVariant};
 use music_core::{
-    extract_waveform_peaks, profile_frequency_response_db, AppSettings, AudioEngine, EqProfile,
+    extract_artwork_accents, extract_waveform_peaks, profile_frequency_response_db, AppSettings, AudioEngine, EqProfile,
     EqProfileBank, IndexedTrack, LibraryService, MediaCapabilities, MediaControlEvent,
     MediaMetadata, MediaPlaybackState, MediaPlaybackStatus, MediaSessionCoordinator, PlaybackQueue,
     PlaybackState, Playlist, RepeatMode, SearchFilter, SearchIndex, ShuffleMode, StoragePaths,
@@ -178,6 +178,8 @@ mod ffi {
         #[qproperty(QString, current_file_path, cxx_name = "currentFilePath")]
         #[qproperty(QString, current_format, cxx_name = "currentFormat")]
         #[qproperty(QString, current_artwork_url, cxx_name = "currentArtworkUrl")]
+        #[qproperty(QString, artwork_accent, cxx_name = "artworkAccent")]
+        #[qproperty(QString, artwork_accent_alt, cxx_name = "artworkAccentAlt")]
         #[qproperty(i32, sample_rate, cxx_name = "sampleRate")]
         #[qproperty(i32, channels)]
         #[qproperty(f64, position_secs, cxx_name = "positionSecs")]
@@ -539,6 +541,8 @@ pub struct PlayerControllerRust {
     current_file_path: QString,
     current_format: QString,
     current_artwork_url: QString,
+    artwork_accent: QString,
+    artwork_accent_alt: QString,
     sample_rate: i32,
     channels: i32,
     position_secs: f64,
@@ -708,6 +712,8 @@ impl PlayerControllerRust {
             current_file_path: QString::from(""),
             current_format: QString::from(""),
             current_artwork_url: QString::from(""),
+            artwork_accent: QString::from(""),
+            artwork_accent_alt: QString::from(""),
             sample_rate: 0,
             channels: 0,
             position_secs: 0.0,
@@ -2428,6 +2434,14 @@ impl ffi::PlayerController {
                     .as_deref()
                     .map(path_to_file_url)
                     .unwrap_or_default();
+                // Cached thumbnails are at most 256px, so this is cheap enough to do inline.
+                let accents = artwork_path.as_deref().and_then(extract_artwork_accents);
+                let (accent, accent_alt) = accents
+                    .map(|a| (a.primary.to_hex(), a.secondary.to_hex()))
+                    .unwrap_or_default();
+                self.as_mut().set_artwork_accent(QString::from(accent.as_str()));
+                self.as_mut()
+                    .set_artwork_accent_alt(QString::from(accent_alt.as_str()));
                 self.as_mut().rust_mut().current_artwork_path = artwork_path;
                 let id_str = track_id.map(|u| u.to_string()).unwrap_or_default();
                 self.as_mut()

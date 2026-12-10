@@ -4,6 +4,7 @@
 //! virtual playlists with JSON and M3U/M3U8 support, 10-band EQ profiles,
 //! playback queue & smart shuffle, and in-memory search).
 
+pub mod artwork_colors;
 pub mod audio;
 pub mod eq;
 pub mod library;
@@ -14,6 +15,7 @@ pub mod search;
 pub mod theme;
 pub mod track;
 
+pub use artwork_colors::{extract_artwork_accents, ArtworkAccents, Rgb};
 pub use audio::{
     db_to_linear, extract_waveform_peaks, extract_waveform_peaks_from_decoder,
     profile_frequency_response_db, AudioDecoder, AudioEngine, AudioError, BiquadCoeffs,
