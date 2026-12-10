@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::ImageFormat;
 use lofty::file::{AudioFile, TaggedFileExt};
@@ -51,6 +52,13 @@ pub(crate) fn fallback_metadata_from_path(path: &Path) -> Result<ExtractedMetada
 
 /// Maximum width/height (px) of cached album artwork thumbnails.
 pub const ARTWORK_THUMBNAIL_SIZE: u32 = 256;
+
+/// Maximum width/height (px) of the high-resolution artwork shown for the playing track
+/// (full-screen player and sidebar card on high-DPI screens).
+pub const ARTWORK_LARGE_SIZE: u32 = 1200;
+
+/// JPEG quality for the high-resolution artwork (thumbnails use the encoder default).
+const ARTWORK_LARGE_JPEG_QUALITY: u8 = 90;
 
 /// Raw embedded album art bytes extracted from an audio file.
 #[derive(Debug, Clone)]
@@ -307,51 +315,121 @@ impl ArtworkCache {
     /// Hashes, resizes (up to 256x256), and atomically caches `raw_bytes` as JPEG.
     /// Reuses an existing cached thumbnail without re-encoding if already present.
     pub fn store_thumbnail(&self, raw_bytes: &[u8]) -> Result<CachedArtwork, LibraryError> {
-        let full_hash = blake3::hash(raw_bytes).to_hex();
-        let hash = full_hash[..32].to_string();
+        let hash = Self::hash_bytes(raw_bytes);
         let target_path = self.path_for_hash(&hash);
+        self.store_resized(raw_bytes, &target_path, self.max_size, FilterType::Triangle, None)?;
+        Ok(CachedArtwork {
+            hash,
+            path: target_path,
+        })
+    }
 
+    /// Directory holding the high-resolution copies (`<cache_dir>/large/<blake3>.jpg`).
+    pub fn large_dir(&self) -> PathBuf {
+        self.dir.join("large")
+    }
+
+    /// Path of the high-resolution copy for `hash`; it shares the thumbnail's hash.
+    pub fn large_path_for_hash(&self, hash: &str) -> PathBuf {
+        self.large_dir().join(format!("{hash}.jpg"))
+    }
+
+    /// Resolves the high-resolution copy for `hash` if it has been generated already.
+    pub fn resolve_large(&self, hash: &str) -> Option<PathBuf> {
+        if hash.is_empty() {
+            return None;
+        }
+        let path = self.large_path_for_hash(hash);
+        path.is_file().then_some(path)
+    }
+
+    /// Caches a high-resolution copy (up to `ARTWORK_LARGE_SIZE`) of `raw_bytes`, keyed by the
+    /// same hash as its thumbnail. Generated lazily for the playing track only, so list views
+    /// keep using the small thumbnails.
+    pub fn store_large(&self, raw_bytes: &[u8]) -> Result<CachedArtwork, LibraryError> {
+        let hash = Self::hash_bytes(raw_bytes);
+        let large_dir = self.large_dir();
+        fs::create_dir_all(&large_dir).map_err(|source| LibraryError::Io {
+            path: Some(large_dir.clone()),
+            source,
+        })?;
+        let target_path = self.large_path_for_hash(&hash);
+        self.store_resized(
+            raw_bytes,
+            &target_path,
+            ARTWORK_LARGE_SIZE,
+            FilterType::CatmullRom,
+            Some(ARTWORK_LARGE_JPEG_QUALITY),
+        )?;
+        Ok(CachedArtwork {
+            hash,
+            path: target_path,
+        })
+    }
+
+    fn hash_bytes(raw_bytes: &[u8]) -> String {
+        blake3::hash(raw_bytes).to_hex()[..32].to_string()
+    }
+
+    /// Decodes, shrinks to fit `max_size` and atomically writes `raw_bytes` as JPEG to
+    /// `target_path`. Does nothing if the file already exists.
+    fn store_resized(
+        &self,
+        raw_bytes: &[u8],
+        target_path: &Path,
+        max_size: u32,
+        filter: FilterType,
+        jpeg_quality: Option<u8>,
+    ) -> Result<(), LibraryError> {
         if target_path.is_file() {
-            return Ok(CachedArtwork {
-                hash,
-                path: target_path,
-            });
+            return Ok(());
         }
 
         let decoded = image::load_from_memory(raw_bytes)
             .map_err(|err| LibraryError::Artwork(err.to_string()))?;
 
-        let resized = if decoded.width() > self.max_size || decoded.height() > self.max_size {
-            decoded.resize(self.max_size, self.max_size, FilterType::Triangle)
+        let resized = if decoded.width() > max_size || decoded.height() > max_size {
+            decoded.resize(max_size, max_size, filter)
         } else {
             decoded
         };
 
         let rgb = resized.to_rgb8();
         let seq = ARTWORK_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp_path = self
-            .dir
-            .join(format!(".{hash}.{}.{seq}.tmp.jpg", std::process::id()));
+        let parent = target_path.parent().unwrap_or(&self.dir);
+        let stem = target_path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let tmp_path = parent.join(format!(".{stem}.{}.{seq}.tmp.jpg", std::process::id()));
 
-        rgb.save_with_format(&tmp_path, ImageFormat::Jpeg)
-            .map_err(|err| {
-                let _ = fs::remove_file(&tmp_path);
-                LibraryError::Artwork(err.to_string())
-            })?;
+        let written = match jpeg_quality {
+            Some(quality) => fs::File::create(&tmp_path)
+                .map_err(|err| err.to_string())
+                .and_then(|file| {
+                    let mut writer = std::io::BufWriter::new(file);
+                    JpegEncoder::new_with_quality(&mut writer, quality)
+                        .encode_image(&rgb)
+                        .map_err(|err| err.to_string())
+                }),
+            None => rgb
+                .save_with_format(&tmp_path, ImageFormat::Jpeg)
+                .map_err(|err| err.to_string()),
+        };
+        if let Err(err) = written {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(LibraryError::Artwork(err));
+        }
 
-        if let Err(source) = fs::rename(&tmp_path, &target_path) {
+        if let Err(source) = fs::rename(&tmp_path, target_path) {
             let _ = fs::remove_file(&tmp_path);
             if !target_path.is_file() {
                 return Err(LibraryError::Io {
-                    path: Some(target_path),
+                    path: Some(target_path.to_path_buf()),
                     source,
                 });
             }
         }
-
-        Ok(CachedArtwork {
-            hash,
-            path: target_path,
-        })
+        Ok(())
     }
 }

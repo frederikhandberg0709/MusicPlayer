@@ -11,7 +11,7 @@ use thiserror::Error;
 
 pub use metadata::{
     extract_track_metadata, fallback_title_from_path, ArtworkCache, CachedArtwork,
-    EmbeddedArtwork, ExtractedMetadata, ARTWORK_THUMBNAIL_SIZE,
+    EmbeddedArtwork, ExtractedMetadata, ARTWORK_LARGE_SIZE, ARTWORK_THUMBNAIL_SIZE,
 };
 pub use scanner::{
     index_single_file, scan_all_folders, scan_folder_incremental,

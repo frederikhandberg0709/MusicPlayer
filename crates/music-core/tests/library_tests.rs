@@ -18,7 +18,8 @@ use tempfile::TempDir;
 use music_core::library::{
     extract_track_metadata, fallback_title_from_path, scan_all_folders,
     scan_folder_incremental_with_progress, summarize_albums, summarize_artists, AppSettings,
-    LibraryService, LibraryStore, StoragePaths, ARTWORK_THUMBNAIL_SIZE,
+    ArtworkCache, LibraryService, LibraryStore, StoragePaths, ARTWORK_LARGE_SIZE,
+    ARTWORK_THUMBNAIL_SIZE,
 };
 use music_core::{AudioFormat, EqProfile, Playlist, RepeatMode, ShuffleMode, ThemeMode};
 
@@ -27,6 +28,29 @@ fn fixture_path(name: &str) -> PathBuf {
         .join("tests")
         .join("fixtures")
         .join(name)
+}
+
+#[test]
+fn large_artwork_shares_the_thumbnail_hash_and_keeps_detail() {
+    let dir = TempDir::new().expect("tempdir");
+    let cache = ArtworkCache::new(dir.path().join("artwork")).expect("artwork cache");
+    let cover = generate_test_png(2000, 1600, [200, 40, 90]);
+
+    let thumb = cache.store_thumbnail(&cover).expect("thumbnail");
+    assert!(cache.resolve_large(&thumb.hash).is_none(), "large copy is generated lazily");
+
+    let large = cache.store_large(&cover).expect("large copy");
+    assert_eq!(large.hash, thumb.hash);
+    assert_eq!(cache.resolve_large(&thumb.hash).as_deref(), Some(large.path.as_path()));
+
+    let large_img = image::open(&large.path).expect("open large copy");
+    assert_eq!(large_img.width(), ARTWORK_LARGE_SIZE);
+    assert_eq!(large_img.height(), ARTWORK_LARGE_SIZE * 1600 / 2000);
+
+    // Covers already smaller than the limit are never upscaled.
+    let small = generate_test_png(500, 500, [10, 120, 220]);
+    let small_large = cache.store_large(&small).expect("small large copy");
+    assert_eq!(image::open(&small_large.path).expect("open").width(), 500);
 }
 
 fn generate_test_png(width: u32, height: u32, color: [u8; 3]) -> Vec<u8> {

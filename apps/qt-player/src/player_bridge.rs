@@ -7,8 +7,9 @@ use std::time::Instant;
 
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::{QList, QString, QVariant};
+use music_core::library::extract_track_metadata;
 use music_core::{
-    extract_artwork_accents, extract_waveform_peaks, profile_frequency_response_db, AppSettings, AudioEngine, EqProfile,
+    extract_artwork_accents, ArtworkCache, extract_waveform_peaks, profile_frequency_response_db, AppSettings, AudioEngine, EqProfile,
     EqProfileBank, IndexedTrack, LibraryService, MediaCapabilities, MediaControlEvent,
     MediaMetadata, MediaPlaybackState, MediaPlaybackStatus, MediaSessionCoordinator, PlaybackQueue,
     PlaybackState, Playlist, RepeatMode, SearchFilter, SearchIndex, ShuffleMode, StoragePaths,
@@ -530,6 +531,12 @@ struct PendingWaveform {
     peaks: Option<Vec<f32>>,
 }
 
+/// High-resolution cover art finished off-thread for the track that requested it.
+struct PendingArtwork {
+    generation: u64,
+    url: String,
+}
+
 pub struct PlayerControllerRust {
     playing: bool,
     playback_state: QString,
@@ -584,6 +591,8 @@ pub struct PlayerControllerRust {
     waveform_generation: u64,
     waveform_peaks: Vec<f32>,
     pending_waveform: Arc<Mutex<Option<PendingWaveform>>>,
+    artwork_generation: u64,
+    pending_artwork: Arc<Mutex<Option<PendingArtwork>>>,
     media_session: MediaSessionCoordinator,
     eq_bank: EqProfileBank,
     current_eq_preamp: f32,
@@ -759,6 +768,8 @@ impl PlayerControllerRust {
             waveform_generation: 0,
             waveform_peaks: Vec::new(),
             pending_waveform: Arc::new(Mutex::new(None)),
+            artwork_generation: 0,
+            pending_artwork: Arc::new(Mutex::new(None)),
             media_session,
             eq_bank,
             current_eq_preamp,
@@ -1172,6 +1183,19 @@ impl ffi::PlayerController {
                 }
                 let next_rev = self.waveform_revision.wrapping_add(1);
                 self.as_mut().set_waveform_revision(next_rev);
+            }
+        }
+
+        // Swap in the high-resolution cover once it is ready, if that track is still playing.
+        let ready_artwork = self
+            .pending_artwork
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        if let Some(done) = ready_artwork {
+            if done.generation == self.artwork_generation {
+                self.as_mut()
+                    .set_current_artwork_url(QString::from(done.url.as_str()));
             }
         }
 
@@ -2319,6 +2343,47 @@ impl ffi::PlayerController {
             });
     }
 
+    /// Library thumbnails are only 256 px, far too small for the full-screen player on a
+    /// high-DPI screen. The playing track gets a high-resolution copy cached next to them:
+    /// returns its URL when it already exists, otherwise generates it off-thread and the
+    /// UI tick swaps it in once it is ready.
+    fn request_large_artwork(
+        mut self: Pin<&mut Self>,
+        track_path: &Path,
+        thumbnail: Option<&Path>,
+    ) -> Option<String> {
+        let next_gen = self.artwork_generation.wrapping_add(1);
+        self.as_mut().rust_mut().artwork_generation = next_gen;
+        if let Ok(mut slot) = self.pending_artwork.lock() {
+            *slot = None;
+        }
+
+        let thumbnail = thumbnail?;
+        let hash = thumbnail.file_stem()?.to_str()?;
+        let cache = ArtworkCache::new(thumbnail.parent()?.to_path_buf()).ok()?;
+        if let Some(large) = cache.resolve_large(hash) {
+            return Some(path_to_file_url(&large));
+        }
+
+        let slot = Arc::clone(&self.pending_artwork);
+        let track_path = track_path.to_path_buf();
+        let _ = thread::Builder::new()
+            .name("music-artwork-worker".into())
+            .spawn(move || {
+                let large = extract_track_metadata(&track_path)
+                    .ok()
+                    .and_then(|meta| meta.artwork)
+                    .and_then(|art| cache.store_large(&art.data).ok());
+                if let (Some(done), Ok(mut guard)) = (large, slot.lock()) {
+                    *guard = Some(PendingArtwork {
+                        generation: next_gen,
+                        url: path_to_file_url(&done.path),
+                    });
+                }
+            });
+        None
+    }
+
     fn drain_os_media_events(mut self: Pin<&mut Self>) {
         let events = self.as_mut().rust_mut().media_session.drain_events();
         for event in events {
@@ -2430,9 +2495,12 @@ impl ffi::PlayerController {
                     .library
                     .as_ref()
                     .and_then(|svc| svc.artwork_for_file(path));
-                let artwork_url = artwork_path
-                    .as_deref()
-                    .map(path_to_file_url)
+                // Shows the high-resolution cover right away when it is cached, else the
+                // thumbnail until the large copy has been generated.
+                let artwork_url = self
+                    .as_mut()
+                    .request_large_artwork(path, artwork_path.as_deref())
+                    .or_else(|| artwork_path.as_deref().map(path_to_file_url))
                     .unwrap_or_default();
                 // Cached thumbnails are at most 256px, so this is cheap enough to do inline.
                 let accents = artwork_path.as_deref().and_then(extract_artwork_accents);
