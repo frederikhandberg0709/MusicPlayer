@@ -9,6 +9,7 @@ See [docs/AGENT.md](docs/AGENT.md) for the full project specification, architect
 - `crates/music-core` — Toolkit-independent Rust backend (tracks, virtual playlists + M3U import/export, 10-band EQ profiles, queue/smart shuffle, and in-memory search). Runs headless tests without Qt.
 - `apps/qt-player` — Qt Quick / QML frontend and CXX-Qt bridge (`Music.Player` QML module) with an adaptive desktop/mobile shell.
 - `docs/AGENT.md` — Project overview, feature specs, playlist storage architecture, and roadmap.
+- `docs/DESIGN.md` — UI design guide: visual direction, blur/glow effects, theme tokens, and shared QML components.
 
 ## Run locally
 

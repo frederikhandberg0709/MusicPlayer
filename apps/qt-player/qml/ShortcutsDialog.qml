@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Music.Player
 
 Dialog {
     id: root
@@ -33,11 +34,18 @@ Dialog {
     ]
 
     ListView {
+        id: shortcutsListView
         anchors.fill: parent
         clip: true
         spacing: 6
         model: root.shortcutsList
-        ScrollBar.vertical: ScrollBar {}
+        boundsBehavior: Flickable.StopAtBounds
+        Component.onCompleted: ScrollPhysics.installOverscrollFilter(shortcutsListView)
+        ScrollBar.vertical: OverlayScrollBar {
+            policy: shortcutsListView.contentHeight + shortcutsListView.topMargin + shortcutsListView.bottomMargin > shortcutsListView.height + 0.5
+                ? ScrollBar.AsNeeded
+                : ScrollBar.AlwaysOff
+        }
         Accessible.role: Accessible.List
         Accessible.name: qsTr("Keyboard shortcuts and touch gestures reference")
 

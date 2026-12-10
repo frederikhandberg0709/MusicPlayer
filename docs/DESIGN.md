@@ -1,0 +1,105 @@
+# UI Design Guide (for agents and contributors)
+
+Read this before touching anything in `apps/qt-player/qml/`. It describes the look and feel we are going for, so every screen keeps feeling like the same app.
+
+## The vibe
+
+**Clean, modern, pretty, playful.** Think of a late-night listening session: a dark, calm canvas where the music's own artwork lights up the room.
+
+- **Clean:** few borders, generous spacing, one clear focal point per area. Remove chrome before adding it.
+- **Modern:** soft rounded shapes, glass surfaces, smooth motion. No bevels, no default native-looking button rows.
+- **Pretty:** artwork is the hero. Colors come from the album art (blur) plus one vivid accent gradient.
+- **Playful:** little moments of delight — buttons that squish when pressed, bouncing equalizer bars on the playing track, a sliding tab highlight, glowing play button. Delight, never noise.
+
+## Signature effects: blur and glow
+
+We like blur and glow. Use them deliberately:
+
+| Effect | Where | How |
+| --- | --- | --- |
+| Ambient backdrop | Behind the whole window | `AmbientBackdrop.qml` — the current artwork, heavily blurred, faded into `theme.bgWindow`. Falls back to violet/pink accent blobs when nothing is playing. |
+| Artwork glow | Sidebar "Now Playing" art card | `NowPlayingCard.qml` — a blurred copy of the art sits behind the art so it glows in its own colors. |
+| Accent glow | Primary actions (Play button, selected tab) | `MultiEffect` shadow tinted with `theme.accentGlow`. |
+| Glass | Sidebar, transport bar | Translucent `theme.bgGlass*` colors over the backdrop. |
+
+Rules:
+- Glow belongs to **one or two** things on screen at a time (the art and the play button). If everything glows, nothing does.
+- Use `QtQuick.Effects` / `MultiEffect` (Qt 6.5+). Blur small sources (`sourceSize` 64–128 px) for performance.
+- OLED theme keeps effects dimmer (`theme.backdropOpacity`), so blacks stay black.
+
+## Color
+
+All colors live in `ThemePalette.qml`. Never hardcode a color in a view — add a token instead.
+
+- **Accent gradient:** `theme.accent` (electric violet) → `theme.accentAlt` (hot pink). Use for the Play button, active progress, the selected tab, and the slider fill.
+- **Text:** `textPrimary` for titles, `textSecondary` for metadata, `textMuted` for numbers, hints and column headers.
+- **Surfaces:** prefer transparent rows with a `bgHover` highlight over striped or bordered tables.
+- Themes: `dark` (default, deep ink), `light`, `oled-black`. Check all three.
+
+## Shape, type and spacing
+
+- Radius: `theme.radiusSm` (6) for chips, `theme.radiusMd` (10) for rows and nav items, `theme.radiusLg` (16) for artwork and cards, fully round for icon buttons and pills.
+- Spacing scale: 4 / 8 / 12 / 16 / 24 / 32.
+- Type: system font. Page titles 28 bold; section/track titles 13–17 semibold; metadata 12; column headers 10–11, uppercase with letter spacing, muted.
+- Numbers (times, track #) use tabular / monospace figures so they don't jitter.
+
+## Icons
+
+Use `Glyph.qml` (vector icons drawn on `Canvas`, lucide-style, 2 px rounded strokes). Do **not** use emoji or Unicode symbols such as ⏮ ▶ ⚙ as icons: they render inconsistently across platforms. Add new icons to `Glyph.qml`.
+
+## Components
+
+| Component | Purpose |
+| --- | --- |
+| `Glyph` | Vector icon by name (`play`, `pause`, `next`, `shuffle`, `queue`, …). |
+| `IconButton` | Round icon button with hover, squish on press, `active` state with dot, and `primary` gradient + glow variant. |
+| `SidebarNavItem` | Sidebar navigation row with icon. |
+| `SegmentedTabs` | Pill tab switcher with a sliding gradient highlight. |
+| `NowPlayingCard` | Big artwork with glow plus title, artist and album labels (sidebar). |
+| `ArtworkImage` | Artwork with real rounded corners and a placeholder. |
+| `EqBars` | Tiny animated bars that bounce while music plays. |
+| `VolumeControl` | Mute toggle and gradient volume slider. |
+| `AmbientBackdrop` | Blurred artwork backdrop behind the window. |
+
+Prefer these over stock `Button` / `ToolButton`: the default macOS style does not allow restyling, and native button rows clash with the look.
+
+## Motion
+
+- Durations: 120 ms (hover / press), 220 ms (state change), 400 ms+ (backdrop crossfades).
+- Easing: `Easing.OutCubic` for most motion; `Easing.OutBack` for playful pops (press release, tab highlight).
+- Press feedback: scale to ~0.92, then spring back.
+- Never animate layout during scrolling of large lists.
+
+## Layout (desktop)
+
+```
+┌───────────────┬──────────────────────────────────────────┐
+│ MusicPlayer   │ Library                                   │
+│ ◉ Library     │ 782 songs · 644 albums · 516 artists      │
+│ ○ Playlists   │ (Songs | Albums | Artists)                │
+│ ○ Search      │ ─────────────────────────────────────────  │
+│ ○ Equalizer   │  # TITLE            ARTIST   ALBUM   FMT T │
+│               │  ...                                      │
+│ ┌───────────┐ │                                           │
+│ │  BIG ART  │ │                                           │
+│ │  (glow)   │ │                                           │
+│ └───────────┘ │                                           │
+│ Title         │                                           │
+│ Artist        │                                           │
+│ Album         │                                           │
+├───────────────┴──────────────────────────────────────────┤
+│ 0:42 ▁▃▅▇▅▃▁▂▄▆█▆▄▂▁▃▅▇▅▃ (waveform scrubber) ▁▃▅▇▅▃ 3:15 │
+│ FLAC · 44.1kHz  1.0×   ⤨  ⏮  (▶)  ⏭  ⟲    ☰  ■  🔈━━━━  │
+└──────────────────────────────────────────────────────────┘
+```
+
+- The sidebar's bottom is the **Now Playing card**: big square art, then title, artist and album below it.
+- The transport bar puts playback controls in the center, track format and speed on the left, and queue and volume on the right.
+- Compact / mobile (`width < 720`) keeps the bottom tab bar and mini player; apply the same tokens and components there.
+
+## Accessibility
+
+Pretty never beats usable:
+- Every custom control sets `Accessible.role`, `Accessible.name`, and supports keyboard activation (`activeFocusOnTab`, Space / Return).
+- Show a visible focus ring (`theme.focusRing`) on keyboard focus.
+- Keep text contrast at WCAG AA or better in all three themes; never put body text directly on top of the blurred art without the fade overlay.

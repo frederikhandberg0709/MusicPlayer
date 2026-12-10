@@ -43,9 +43,21 @@ fn main() {
             .qml_file("qml/PlaylistsView.qml")
             .qml_file("qml/SearchView.qml")
             .qml_file("qml/QueuePanel.qml")
-            .qml_file("qml/EqualizerView.qml"),
+            .qml_file("qml/EqualizerView.qml")
+            .qml_file("qml/OverlayScrollBar.qml")
+            .qml_file("qml/Glyph.qml")
+            .qml_file("qml/IconButton.qml")
+            .qml_file("qml/ArtworkImage.qml")
+            .qml_file("qml/EqBars.qml")
+            .qml_file("qml/NowPlayingCard.qml")
+            .qml_file("qml/SidebarNavItem.qml")
+            .qml_file("qml/SegmentedTabs.qml")
+            .qml_file("qml/VolumeControl.qml")
+            .qml_file("qml/AmbientBackdrop.qml"),
     )
     .qt_module("Quick")
-    .files(["src/player_bridge.rs"])
+    .include_dir("src")
+    .cpp_files(["src/scroll_physics.cpp"])
+    .files(["src/player_bridge.rs", "src/scroll_physics.rs"])
     .build();
 }

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Music.Player
 
 Item {
     id: root
@@ -163,7 +164,13 @@ Item {
         clip: true
         contentWidth: width
         contentHeight: eqLayout.implicitHeight + 16
-        ScrollBar.vertical: ScrollBar {}
+        boundsBehavior: Flickable.StopAtBounds
+        Component.onCompleted: ScrollPhysics.installOverscrollFilter(eqScroll)
+        ScrollBar.vertical: OverlayScrollBar {
+            policy: eqScroll.contentHeight + eqScroll.topMargin + eqScroll.bottomMargin > eqScroll.height + 0.5
+                ? ScrollBar.AsNeeded
+                : ScrollBar.AlwaysOff
+        }
 
         ColumnLayout {
             id: eqLayout
@@ -449,7 +456,13 @@ Item {
                     clip: true
                     contentWidth: Math.max(width, slidersRow.implicitWidth)
                     contentHeight: height
-                    ScrollBar.horizontal: ScrollBar {}
+                    flickableDirection: Flickable.HorizontalFlick
+                    boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.horizontal: OverlayScrollBar {
+                        policy: slidersFlick.contentWidth > slidersFlick.width + 0.5
+                            ? ScrollBar.AsNeeded
+                            : ScrollBar.AlwaysOff
+                    }
 
                     RowLayout {
                         id: slidersRow

@@ -111,6 +111,9 @@ FocusScope {
                 return
 
             var playedX = w * root.liveRatio
+            var playedFill = ctx.createLinearGradient(0, 0, w, 0)
+            playedFill.addColorStop(0.0, root.theme.waveformPlayed)
+            playedFill.addColorStop(1.0, root.theme.waveformPlayedAlt)
             var hasPeaks = root.peaks && root.peaks.length >= 4
             var centerY = h * 0.5
 
@@ -130,7 +133,7 @@ FocusScope {
                 }
 
                 if (playedX > 0) {
-                    ctx.fillStyle = root.theme.waveformPlayed
+                    ctx.fillStyle = playedFill
                     ctx.fillRect(0, trackY, playedX, trackH)
                 }
 
@@ -159,7 +162,7 @@ FocusScope {
                 var barRatio = (x + barW * 0.5) / w
 
                 if (barRatio <= root.liveRatio) {
-                    ctx.fillStyle = root.theme.waveformPlayed
+                    ctx.fillStyle = playedFill
                 } else if (root.hovering && root.canScrub && barRatio <= root.hoverRatio) {
                     ctx.fillStyle = root.theme.waveformHover
                 } else {

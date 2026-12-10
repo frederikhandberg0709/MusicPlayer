@@ -1,3 +1,5 @@
+> **UI work:** read [DESIGN.md](DESIGN.md) first. It defines the look we want (clean, modern, pretty, playful, with blur and glow), the theme tokens, and the shared QML components.
+
 ## Project Overview
 
 A lightweight, high-performance, privacy-focused offline music player built for both **Desktop** (Windows, macOS, Linux) and **Mobile** (iOS, Android). The application prioritizes local file playback, low resource consumption, and audiophile-grade customization without relying on cloud services or internet connectivity.

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Music.Player
 
 Item {
     id: root
@@ -266,7 +267,13 @@ Item {
             clip: true
             contentWidth: width
             contentHeight: resultsCol.implicitHeight + 16
-            ScrollBar.vertical: ScrollBar {}
+            boundsBehavior: Flickable.StopAtBounds
+            Component.onCompleted: ScrollPhysics.installOverscrollFilter(resultsFlick)
+            ScrollBar.vertical: OverlayScrollBar {
+                policy: resultsFlick.contentHeight + resultsFlick.topMargin + resultsFlick.bottomMargin > resultsFlick.height + 0.5
+                    ? ScrollBar.AsNeeded
+                    : ScrollBar.AlwaysOff
+            }
 
             ColumnLayout {
                 id: resultsCol

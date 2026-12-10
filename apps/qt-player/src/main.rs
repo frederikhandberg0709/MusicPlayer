@@ -1,5 +1,6 @@
 mod platform;
 mod player_bridge;
+mod scroll_physics;
 
 use std::{
     process::ExitCode,

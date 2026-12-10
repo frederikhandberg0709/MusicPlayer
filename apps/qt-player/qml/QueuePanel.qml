@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Music.Player
 
 Rectangle {
     id: root
@@ -278,7 +279,13 @@ Rectangle {
             clip: true
             spacing: 4
             model: root.queueState.upNext || []
-            ScrollBar.vertical: ScrollBar {}
+            boundsBehavior: Flickable.StopAtBounds
+            Component.onCompleted: ScrollPhysics.installOverscrollFilter(upNextList)
+            ScrollBar.vertical: OverlayScrollBar {
+                policy: upNextList.contentHeight + upNextList.topMargin + upNextList.bottomMargin > upNextList.height + 0.5
+                    ? ScrollBar.AsNeeded
+                    : ScrollBar.AlwaysOff
+            }
 
             delegate: Item {
                 id: qRow
@@ -459,12 +466,19 @@ Rectangle {
         }
 
         ListView {
+            id: upcomingList
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
             spacing: 4
             model: root.queueState.upcoming || []
-            ScrollBar.vertical: ScrollBar {}
+            boundsBehavior: Flickable.StopAtBounds
+            Component.onCompleted: ScrollPhysics.installOverscrollFilter(upcomingList)
+            ScrollBar.vertical: OverlayScrollBar {
+                policy: upcomingList.contentHeight + upcomingList.topMargin + upcomingList.bottomMargin > upcomingList.height + 0.5
+                    ? ScrollBar.AsNeeded
+                    : ScrollBar.AlwaysOff
+            }
 
             delegate: Rectangle {
                 id: upcomingRow

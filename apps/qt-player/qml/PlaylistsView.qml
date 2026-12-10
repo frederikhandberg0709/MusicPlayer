@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Music.Player
 
 Item {
     id: root
@@ -378,12 +379,19 @@ Item {
             }
 
             ListView {
+                id: addSongsList
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
                 spacing: 4
                 model: addSongsDialog.filteredSongs
-                ScrollBar.vertical: ScrollBar {}
+                boundsBehavior: Flickable.StopAtBounds
+                Component.onCompleted: ScrollPhysics.installOverscrollFilter(addSongsList)
+                ScrollBar.vertical: OverlayScrollBar {
+                    policy: addSongsList.contentHeight + addSongsList.topMargin + addSongsList.bottomMargin > addSongsList.height + 0.5
+                        ? ScrollBar.AsNeeded
+                        : ScrollBar.AlwaysOff
+                }
 
                 delegate: Rectangle {
                     required property var modelData
@@ -499,13 +507,20 @@ Item {
                 }
 
                 ListView {
+                    id: playlistsList
                     visible: root.playlistsModel.length > 0
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
                     spacing: 4
                     model: root.playlistsModel
-                    ScrollBar.vertical: ScrollBar {}
+                    boundsBehavior: Flickable.StopAtBounds
+                    Component.onCompleted: ScrollPhysics.installOverscrollFilter(playlistsList)
+                    ScrollBar.vertical: OverlayScrollBar {
+                        policy: playlistsList.contentHeight + playlistsList.topMargin + playlistsList.bottomMargin > playlistsList.height + 0.5
+                            ? ScrollBar.AsNeeded
+                            : ScrollBar.AlwaysOff
+                    }
 
                     delegate: Rectangle {
                         required property var modelData
@@ -731,7 +746,13 @@ Item {
                     clip: true
                     spacing: 4
                     model: root.selectedPlaylistTracks
-                    ScrollBar.vertical: ScrollBar {}
+                    boundsBehavior: Flickable.StopAtBounds
+                    Component.onCompleted: ScrollPhysics.installOverscrollFilter(playlistTracksList)
+                    ScrollBar.vertical: OverlayScrollBar {
+                        policy: playlistTracksList.contentHeight + playlistTracksList.topMargin + playlistTracksList.bottomMargin > playlistTracksList.height + 0.5
+                            ? ScrollBar.AsNeeded
+                            : ScrollBar.AlwaysOff
+                    }
 
                     delegate: Item {
                         id: rowContainer

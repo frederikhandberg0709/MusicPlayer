@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Music.Player
 
 Item {
     id: root
@@ -64,7 +65,55 @@ Item {
     function sortIndicator(key) {
         if (sortKey !== key)
             return ""
-        return sortAscending ? " ▲" : " ▼"
+        return sortAscending ? "  ↑" : "  ↓"
+    }
+
+    // Clickable, sortable column header label
+    component HeaderCell: Item {
+        id: cell
+        property string label: ""
+        property string key: ""
+        property string accessibleName: ""
+        property int align: Text.AlignLeft
+        readonly property bool sorted: root.sortKey === key
+
+        implicitHeight: 30
+        activeFocusOnTab: true
+        Accessible.role: Accessible.ColumnHeader
+        Accessible.name: accessibleName
+        Accessible.onPressAction: root.toggleSort(key)
+        Keys.onSpacePressed: root.toggleSort(key)
+        Keys.onReturnPressed: root.toggleSort(key)
+
+        Label {
+            anchors.fill: parent
+            verticalAlignment: Text.AlignVCenter
+            horizontalAlignment: cell.align
+            text: cell.label.toUpperCase() + root.sortIndicator(cell.key)
+            color: cell.sorted ? root.theme.accentBright : (headerMouse.containsMouse ? root.theme.textSecondary : root.theme.textMuted)
+            font.pixelSize: 11
+            font.weight: Font.DemiBold
+            font.letterSpacing: 1.0
+            elide: Text.ElideRight
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: -2
+            radius: 4
+            color: "transparent"
+            border.color: root.theme.focusRing
+            border.width: 2
+            visible: cell.activeFocus
+        }
+
+        MouseArea {
+            id: headerMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.toggleSort(cell.key)
+        }
     }
 
     function playSortedAt(idx) {
@@ -160,84 +209,73 @@ Item {
         anchors.fill: parent
         spacing: 0
 
-        // Desktop dense table column header bar
-        Rectangle {
+        // Desktop table column header: quiet uppercase labels over a hairline
+        Item {
             visible: !root.isCompact
             Layout.fillWidth: true
             Layout.preferredHeight: 34
-            color: root.theme.bgHeader
-            border.color: root.theme.borderSubtle
-            border.width: 1
-            radius: 6
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 10
-                anchors.rightMargin: 8
-                spacing: 8
+                anchors.leftMargin: 12
+                anchors.rightMargin: 14
+                spacing: 12
 
-                ToolButton {
-                    Layout.preferredWidth: 38
-                    text: "#" + root.sortIndicator("track")
-                    font.pixelSize: 11
-                    font.weight: Font.DemiBold
-                    Accessible.role: Accessible.ColumnHeader
-                    Accessible.name: qsTr("Sort by track number")
-                    onClicked: root.toggleSort("track")
+                HeaderCell {
+                    Layout.preferredWidth: 30
+                    label: "#"
+                    key: "track"
+                    align: Text.AlignHCenter
+                    accessibleName: qsTr("Sort by track number")
                 }
 
-                ToolButton {
+                HeaderCell {
                     Layout.fillWidth: true
                     Layout.preferredWidth: 220
-                    text: qsTr("Title") + root.sortIndicator("title")
-                    font.pixelSize: 11
-                    font.weight: Font.DemiBold
-                    Accessible.role: Accessible.ColumnHeader
-                    Accessible.name: qsTr("Sort by title")
-                    onClicked: root.toggleSort("title")
+                    label: qsTr("Title")
+                    key: "title"
+                    accessibleName: qsTr("Sort by title")
                 }
 
-                ToolButton {
+                HeaderCell {
                     Layout.fillWidth: true
                     Layout.preferredWidth: 140
-                    text: qsTr("Artist") + root.sortIndicator("artist")
-                    font.pixelSize: 11
-                    font.weight: Font.DemiBold
-                    Accessible.role: Accessible.ColumnHeader
-                    Accessible.name: qsTr("Sort by artist")
-                    onClicked: root.toggleSort("artist")
+                    label: qsTr("Artist")
+                    key: "artist"
+                    accessibleName: qsTr("Sort by artist")
                 }
 
-                ToolButton {
+                HeaderCell {
                     Layout.fillWidth: true
                     Layout.preferredWidth: 150
-                    text: qsTr("Album") + root.sortIndicator("album")
-                    font.pixelSize: 11
-                    font.weight: Font.DemiBold
-                    Accessible.role: Accessible.ColumnHeader
-                    Accessible.name: qsTr("Sort by album")
-                    onClicked: root.toggleSort("album")
+                    label: qsTr("Album")
+                    key: "album"
+                    accessibleName: qsTr("Sort by album")
                 }
 
-                ToolButton {
-                    Layout.preferredWidth: 64
-                    text: qsTr("Fmt") + root.sortIndicator("format")
-                    font.pixelSize: 11
-                    font.weight: Font.DemiBold
-                    Accessible.role: Accessible.ColumnHeader
-                    Accessible.name: qsTr("Sort by audio format")
-                    onClicked: root.toggleSort("format")
+                HeaderCell {
+                    Layout.preferredWidth: 56
+                    label: qsTr("Format")
+                    key: "format"
+                    align: Text.AlignHCenter
+                    accessibleName: qsTr("Sort by audio format")
                 }
 
-                ToolButton {
-                    Layout.preferredWidth: 58
-                    text: qsTr("Time") + root.sortIndicator("duration")
-                    font.pixelSize: 11
-                    font.weight: Font.DemiBold
-                    Accessible.role: Accessible.ColumnHeader
-                    Accessible.name: qsTr("Sort by duration")
-                    onClicked: root.toggleSort("duration")
+                HeaderCell {
+                    Layout.preferredWidth: 48
+                    label: qsTr("Time")
+                    key: "duration"
+                    align: Text.AlignRight
+                    accessibleName: qsTr("Sort by duration")
                 }
+            }
+
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: 1
+                color: root.theme.borderSubtle
             }
         }
 
@@ -246,13 +284,19 @@ Item {
             id: trackListView
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.topMargin: root.isCompact ? 0 : 4
+            Layout.topMargin: root.isCompact ? 0 : 6
             clip: true
-            spacing: root.isCompact ? 6 : 1
+            spacing: root.isCompact ? 4 : 2
             model: root.sortedSongs
             keyNavigationEnabled: true
             activeFocusOnTab: true
-            ScrollBar.vertical: ScrollBar {}
+            boundsBehavior: Flickable.StopAtBounds
+            Component.onCompleted: ScrollPhysics.installOverscrollFilter(trackListView)
+            ScrollBar.vertical: OverlayScrollBar {
+                policy: trackListView.contentHeight + trackListView.topMargin + trackListView.bottomMargin > trackListView.height + 0.5
+                    ? ScrollBar.AsNeeded
+                    : ScrollBar.AlwaysOff
+            }
 
             Accessible.role: Accessible.Table
             Accessible.name: qsTr("Library tracks list, %1 songs").arg(root.sortedSongs.length)
@@ -281,22 +325,18 @@ Item {
                 required property int index
                 required property var modelData
                 width: ListView.view.width
-                height: root.isCompact ? 64 : 40
-                radius: root.isCompact ? 8 : 5
+                height: root.isCompact ? 64 : 48
+                radius: root.theme.radiusMd
 
                 readonly property bool isCurrent: player.currentFilePath === modelData.absolutePath
                 readonly property bool isFocusedRow: trackListView.activeFocus && trackListView.currentIndex === index
                 readonly property bool isContextTarget: rowContextMenu.opened && rowContextMenu.contextIndex === index
 
                 color: isCurrent
-                    ? root.theme.bgRowSelected
-                    : ((rowMouse.containsMouse || isContextTarget)
-                       ? root.theme.bgRowHover
-                       : (index % 2 === 1 ? root.theme.bgRowAlt : root.theme.bgSurfaceAlt))
-                border.color: isFocusedRow
-                    ? root.theme.focusRing
-                    : ((isCurrent || isContextTarget) ? root.theme.borderAccent : "transparent")
-                border.width: (isFocusedRow || isCurrent || isContextTarget) ? 1 : 0
+                    ? root.theme.navSelected
+                    : ((rowMouse.containsMouse || isContextTarget) ? root.theme.bgHover : "transparent")
+                border.color: isFocusedRow ? root.theme.focusRing : "transparent"
+                border.width: isFocusedRow ? 1 : 0
 
                 Accessible.role: Accessible.Row
                 Accessible.name: qsTr("%1 by %2, album %3, %4, duration %5%6")
@@ -331,51 +371,46 @@ Item {
                 RowLayout {
                     visible: !root.isCompact
                     anchors.fill: parent
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 8
-                    spacing: 8
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 14
+                    spacing: 12
 
-                    Label {
-                        Layout.preferredWidth: 38
-                        text: rowItem.isCurrent
-                            ? (player.playing ? "▶" : "❚❚")
-                            : (modelData.trackNumber ? "" + modelData.trackNumber : "" + (rowItem.index + 1))
-                        color: rowItem.isCurrent ? root.theme.accentBright : root.theme.textMuted
-                        font.pixelSize: 11
-                        font.family: "monospace"
-                        horizontalAlignment: Text.AlignHCenter
-                        Accessible.ignored: true
+                    Item {
+                        Layout.preferredWidth: 30
+                        Layout.fillHeight: true
+
+                        Label {
+                            anchors.centerIn: parent
+                            visible: !rowItem.isCurrent
+                            text: modelData.trackNumber ? "" + modelData.trackNumber : "" + (rowItem.index + 1)
+                            color: root.theme.textMuted
+                            font.pixelSize: 12
+                            font.features: { "tnum": 1 }
+                            Accessible.ignored: true
+                        }
+
+                        EqBars {
+                            anchors.centerIn: parent
+                            visible: rowItem.isCurrent
+                            width: 14
+                            height: 12
+                            color: root.theme.accentBright
+                            running: rowItem.isCurrent && player.playing
+                        }
                     }
 
                     RowLayout {
                         Layout.fillWidth: true
                         Layout.preferredWidth: 220
-                        spacing: 8
+                        spacing: 12
 
-                        Rectangle {
-                            Layout.preferredWidth: 26
-                            Layout.preferredHeight: 26
-                            radius: 4
-                            color: root.theme.bgArtwork
-                            clip: true
-
-                            Image {
-                                anchors.fill: parent
-                                source: modelData.artworkUrl || ""
-                                fillMode: Image.PreserveAspectCrop
-                                asynchronous: true
-                                cache: true
-                                visible: status === Image.Ready
-                            }
-
-                            Label {
-                                anchors.centerIn: parent
-                                visible: !modelData.artworkUrl || modelData.artworkUrl.length === 0
-                                text: "♪"
-                                color: root.theme.textMuted
-                                font.pixelSize: 12
-                                Accessible.ignored: true
-                            }
+                        ArtworkImage {
+                            Layout.preferredWidth: 34
+                            Layout.preferredHeight: 34
+                            theme: root.theme
+                            source: modelData.artworkUrl || ""
+                            radius: 7
+                            sourceSize: 96
                         }
 
                         Label {
@@ -383,7 +418,7 @@ Item {
                             text: modelData.title
                             color: rowItem.isCurrent ? root.theme.textAccent : root.theme.textPrimary
                             font.pixelSize: 13
-                            font.weight: rowItem.isCurrent ? Font.DemiBold : Font.Normal
+                            font.weight: rowItem.isCurrent ? Font.DemiBold : Font.Medium
                             elide: Text.ElideRight
                         }
                     }
@@ -393,7 +428,7 @@ Item {
                         Layout.preferredWidth: 140
                         text: modelData.artist
                         color: root.theme.textSecondary
-                        font.pixelSize: 12
+                        font.pixelSize: 13
                         elide: Text.ElideRight
                     }
 
@@ -402,31 +437,39 @@ Item {
                         Layout.preferredWidth: 150
                         text: modelData.album
                         color: root.theme.textSecondary
-                        font.pixelSize: 12
+                        font.pixelSize: 13
                         elide: Text.ElideRight
                     }
 
-                    Rectangle {
-                        Layout.preferredWidth: 64
-                        Layout.preferredHeight: 22
-                        radius: 4
-                        color: modelData.lossless ? root.theme.badgeLosslessBg : root.theme.badgeFormatBg
+                    Item {
+                        Layout.preferredWidth: 56
+                        Layout.fillHeight: true
 
-                        Label {
+                        Rectangle {
                             anchors.centerIn: parent
-                            text: modelData.format
-                            color: modelData.lossless ? root.theme.badgeLosslessText : root.theme.badgeFormatText
-                            font.pixelSize: 10
-                            font.weight: Font.Medium
+                            width: fmtLbl.implicitWidth + 14
+                            height: 20
+                            radius: 10
+                            color: modelData.lossless ? root.theme.badgeLosslessBg : root.theme.badgeFormatBg
+
+                            Label {
+                                id: fmtLbl
+                                anchors.centerIn: parent
+                                text: modelData.format
+                                color: modelData.lossless ? root.theme.badgeLosslessText : root.theme.badgeFormatText
+                                font.pixelSize: 10
+                                font.weight: Font.Bold
+                                font.letterSpacing: 0.6
+                            }
                         }
                     }
 
                     Label {
-                        Layout.preferredWidth: 58
+                        Layout.preferredWidth: 48
                         text: root.formatTimeFn(modelData.durationSecs)
-                        color: root.theme.textSecondary
+                        color: root.theme.textMuted
                         font.pixelSize: 12
-                        font.family: "monospace"
+                        font.features: { "tnum": 1 }
                         horizontalAlignment: Text.AlignRight
                     }
                 }
@@ -439,30 +482,13 @@ Item {
                     anchors.rightMargin: 8
                     spacing: 10
 
-                    Rectangle {
+                    ArtworkImage {
                         Layout.preferredWidth: 44
                         Layout.preferredHeight: 44
-                        radius: 6
-                        color: root.theme.bgArtwork
-                        clip: true
-
-                        Image {
-                            anchors.fill: parent
-                            source: modelData.artworkUrl || ""
-                            fillMode: Image.PreserveAspectCrop
-                            asynchronous: true
-                            cache: true
-                            visible: status === Image.Ready
-                        }
-
-                        Label {
-                            anchors.centerIn: parent
-                            visible: !modelData.artworkUrl || modelData.artworkUrl.length === 0
-                            text: "♪"
-                            color: root.theme.textMuted
-                            font.pixelSize: 18
-                            Accessible.ignored: true
-                        }
+                        theme: root.theme
+                        source: modelData.artworkUrl || ""
+                        radius: 8
+                        sourceSize: 128
                     }
 
                     ColumnLayout {
@@ -487,14 +513,12 @@ Item {
                         }
                     }
 
-                    ToolButton {
+                    IconButton {
                         id: compactMenuBtn
-                        text: "⋯"
-                        implicitWidth: 40
-                        implicitHeight: 40
-                        font.pixelSize: 16
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("More options for %1").arg(modelData.title)
+                        theme: root.theme
+                        size: 40
+                        icon: "more"
+                        tooltip: qsTr("More options for %1").arg(modelData.title)
                         onClicked: {
                             trackListView.currentIndex = rowItem.index
                             root.openRowContextMenu(rowItem.index, modelData, compactMenuBtn, 0, compactMenuBtn.height)
