@@ -1307,33 +1307,32 @@ ApplicationWindow {
                             }
                         }
 
-                        // ARTISTS LIST VIEW
-                        ListView {
-                            id: artistsList
+                        // ARTISTS GRID VIEW
+                        GridView {
+                            id: artistsGrid
                             visible: player.libraryTrackCount > 0 && window.librarySubTab === 2
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             clip: true
-                            spacing: 6
+                            cellWidth: window.isCompact ? Math.floor(width / 2) : Math.floor(width / Math.max(1, Math.floor(width / 196)))
+                            cellHeight: cellWidth + 64
                             model: window.artistsModel
                             boundsBehavior: Flickable.StopAtBounds
-                            Component.onCompleted: ScrollPhysics.installOverscrollFilter(artistsList)
+                            Component.onCompleted: ScrollPhysics.installOverscrollFilter(artistsGrid)
                             ScrollBar.vertical: OverlayScrollBar {
-                                policy: artistsList.contentHeight + artistsList.topMargin + artistsList.bottomMargin > artistsList.height + 0.5
+                                policy: artistsGrid.contentHeight + artistsGrid.topMargin + artistsGrid.bottomMargin > artistsGrid.height + 0.5
                                     ? ScrollBar.AsNeeded
                                     : ScrollBar.AlwaysOff
                             }
 
                             Accessible.role: Accessible.List
-                            Accessible.name: qsTr("Artists list, %1 artists").arg(window.artistsModel.length)
+                            Accessible.name: qsTr("Artists grid, %1 artists").arg(window.artistsModel.length)
 
-                            delegate: Rectangle {
+                            delegate: Item {
+                                id: artistCell
                                 required property var modelData
-                                width: ListView.view.width
-                                height: 64
-                                radius: theme.radiusMd
-                                color: artistMouse.containsMouse ? theme.bgHover : "transparent"
-                                Behavior on color { ColorAnimation { duration: 120 } }
+                                width: GridView.view.cellWidth
+                                height: GridView.view.cellHeight
 
                                 Accessible.role: Accessible.ListItem
                                 Accessible.name: qsTr("Artist %1, %2 albums, %3 songs")
@@ -1341,62 +1340,65 @@ ApplicationWindow {
                                     .arg(modelData.albumCount)
                                     .arg(modelData.trackCount)
 
+                                Rectangle {
+                                    anchors.fill: parent
+                                    anchors.margins: 4
+                                    radius: theme.radiusLg
+                                    color: artistMouse.containsMouse ? theme.bgHover : "transparent"
+                                    Behavior on color { ColorAnimation { duration: 140 } }
+                                }
+
+                                ColumnLayout {
+                                    anchors.fill: parent
+                                    anchors.margins: 12
+                                    spacing: 3
+
+                                    ArtworkImage {
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: width
+                                        Layout.bottomMargin: 7
+                                        theme: window.themeRef
+                                        source: artistCell.modelData.artworkUrl || ""
+                                        radius: width / 2
+                                        sourceSize: 320
+                                        scale: artistMouse.pressed ? 0.97 : (artistMouse.containsMouse ? 1.03 : 1.0)
+                                        Behavior on scale { NumberAnimation { duration: 200; easing.type: Easing.OutBack } }
+                                    }
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: artistCell.modelData.artist
+                                        color: theme.textPrimary
+                                        font.pixelSize: 13
+                                        font.weight: Font.DemiBold
+                                        horizontalAlignment: Text.AlignHCenter
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: qsTr("%1 albums · %2 songs")
+                                              .arg(artistCell.modelData.albumCount)
+                                              .arg(artistCell.modelData.trackCount)
+                                        color: theme.textSecondary
+                                        font.pixelSize: 12
+                                        horizontalAlignment: Text.AlignHCenter
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Item { Layout.fillHeight: true }
+                                }
+
                                 MouseArea {
                                     id: artistMouse
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: {
-                                        window.selectedArtistFilter = modelData.artist
+                                        window.selectedArtistFilter = artistCell.modelData.artist
                                         window.selectedAlbumFilter = ""
                                         window.librarySubTab = 0
                                         window.refreshLibraryModels()
-                                    }
-                                }
-
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 12
-                                    anchors.rightMargin: 14
-                                    spacing: 12
-
-                                    ArtworkImage {
-                                        Layout.preferredWidth: 46
-                                        Layout.preferredHeight: 46
-                                        theme: window.themeRef
-                                        source: modelData.artworkUrl || ""
-                                        radius: 23
-                                        sourceSize: 96
-                                    }
-
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 2
-
-                                        Label {
-                                            Layout.fillWidth: true
-                                            text: modelData.artist
-                                            color: theme.textPrimary
-                                            font.pixelSize: 14
-                                            font.weight: Font.DemiBold
-                                            elide: Text.ElideRight
-                                        }
-
-                                        Label {
-                                            Layout.fillWidth: true
-                                            text: qsTr("%1 albums • %2 songs")
-                                                  .arg(modelData.albumCount)
-                                                  .arg(modelData.trackCount)
-                                            color: theme.textSecondary
-                                            font.pixelSize: 12
-                                        }
-                                    }
-
-                                    Label {
-                                        text: window.formatTime(modelData.totalDurationSecs)
-                                        color: theme.textMuted
-                                        font.pixelSize: 12
-                                        font.features: { "tnum": 1 }
                                     }
                                 }
                             }
