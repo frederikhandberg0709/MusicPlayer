@@ -104,17 +104,6 @@ ApplicationWindow {
         return parts.join(" • ")
     }
 
-    function cycleSpeed() {
-        var cur = player.playbackSpeed
-        for (var i = 0; i < speedOptions.length; i++) {
-            if (speedOptions[i] > cur + 0.01) {
-                player.applyPlaybackSpeed(speedOptions[i])
-                return
-            }
-        }
-        player.applyPlaybackSpeed(speedOptions[0])
-    }
-
     function toggleMute() {
         if (player.volume > 0.001) {
             window.lastNonZeroVolume = player.volume
@@ -1890,9 +1879,17 @@ ApplicationWindow {
         waveformPeaks: window.waveformPeaks
         formatTimeFn: window.formatTime
         formatAudioSpecFn: window.formatAudioSpec
-        cycleSpeedFn: window.cycleSpeed
-        lastNonZeroVolume: window.lastNonZeroVolume
+        speedOptions: window.speedOptions
+        blurStrength: player.blurStrength
+        glowStrength: player.glowStrength
         onCloseRequested: window.showFullScreenPlayer = false
+        onMuteToggled: window.toggleMute()
+        onVolumeMoved: function(value) {
+            if (value > 0.001) {
+                window.lastNonZeroVolume = value
+            }
+            player.applyVolume(value)
+        }
         onOpenQueueRequested: {
             window.showQueuePanel = true
             window.refreshQueueState()

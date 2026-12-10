@@ -60,7 +60,7 @@ Use `Glyph.qml` (vector icons drawn on `Canvas`, lucide-style, 2 px rounded stro
 | Component | Purpose |
 | --- | --- |
 | `Glyph` | Vector icon by name (`play`, `pause`, `next`, `shuffle`, `queue`, …). |
-| `IconButton` | Round icon button with hover, squish on press, `active` state with dot, and `primary` gradient + glow variant. |
+| `IconButton` | Round icon button with hover, squish on press, `active` state with dot, `primary` gradient + glow variant, and `tonal` resting-chip variant (icon + text pills). |
 | `SidebarNavItem` | Sidebar navigation row with icon. |
 | `SegmentedTabs` | Pill tab switcher with a sliding gradient highlight. |
 | `NowPlayingCard` | Big artwork with glow plus title, artist and album labels (sidebar). |

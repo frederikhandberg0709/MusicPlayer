@@ -1,7 +1,11 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Effects
 import QtQuick.Layouts
 
+// Full-screen Now Playing. The cover is the hero: it glows in its own colors over a
+// full-bleed blur of itself. Art and controls sit side by side on wide windows and
+// stack on narrow (mobile) ones.
 Rectangle {
     id: root
 
@@ -10,437 +14,548 @@ Rectangle {
     required property var waveformPeaks
     required property var formatTimeFn
     required property var formatAudioSpecFn
-    required property var cycleSpeedFn
+    required property var speedOptions
     property bool open: false
-    property real lastNonZeroVolume: 1.0
+
+    // User effect settings, 0 (off) .. 1. 0.6 is the default look.
+    property real blurStrength: 0.6
+    property real glowStrength: 0.6
+    readonly property real glowGain: glowStrength / 0.6
 
     signal closeRequested()
     signal openQueueRequested()
     signal openEqualizerRequested()
+    signal muteToggled()
+    signal volumeMoved(real value)
 
     property real dragDismissY: 0.0
 
-    color: root.theme.bgOverlay
-    visible: open || y < parent.height - 1
-    y: open ? dragDismissY : (parent ? parent.height : 1000)
-    z: 50
+    readonly property bool wide: width >= 820 && width > height * 1.15
+    readonly property string artUrl: player.currentArtworkUrl || ""
 
-    Behavior on y {
+    color: root.theme.bgWindow
+    clip: true
+    // 0 = fully open, 1 = tucked below the window. Animating this (rather than `y`) keeps the
+    // player from sliding down across the window at startup while the window gets its size.
+    property real slide: open ? 0.0 : 1.0
+    Behavior on slide { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+    Behavior on dragDismissY {
         enabled: !dismissDragArea.pressed
-        NumberAnimation {
-            duration: 240
-            easing.type: Easing.OutCubic
-        }
+        NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
     }
+
+    visible: open || slide < 0.999
+    y: dragDismissY + slide * (parent ? parent.height : 1000)
+    z: 50
 
     Accessible.role: Accessible.Dialog
     Accessible.name: qsTr("Full-screen Now Playing player")
 
-    // Capture background clicks so underlying list doesn't receive stray taps
+    // ── Backdrop: the cover, blown up and blurred across the whole screen ──
+    Item {
+        id: backdropSource
+        anchors.fill: parent
+        visible: false
+
+        CrossfadeImage {
+            id: backdropImage
+            anchors.fill: parent
+            source: root.artUrl
+            // Tiny source: the blur makes detail irrelevant and keeps this cheap.
+            sourceSize: 64
+            duration: 900
+        }
+
+        // Accent wash when there is no artwork. Opacity, never `visible`, inside an effect source.
+        Rectangle {
+            anchors.fill: parent
+            opacity: backdropImage.hasImage ? 0.0 : 1.0
+            Behavior on opacity { NumberAnimation { duration: 700; easing.type: Easing.OutCubic } }
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0.0; color: root.theme.accent }
+                GradientStop { position: 1.0; color: root.theme.accentAlt }
+            }
+        }
+    }
+
+    MultiEffect {
+        anchors.fill: parent
+        source: backdropSource
+        visible: root.blurStrength > 0.001
+        blurEnabled: true
+        blur: 1.0
+        blurMax: 64
+        blurMultiplier: 1.5 + root.blurStrength
+        saturation: 0.35
+        opacity: Math.min(1.0, root.theme.backdropOpacity * 1.5 * (root.blurStrength / 0.6)
+                          * (backdropImage.hasImage ? (root.player.playing ? 1.0 : 0.8) : 0.55))
+        Behavior on opacity { NumberAnimation { duration: 700; easing.type: Easing.OutCubic } }
+    }
+
+    // Legibility scrim: settles back into the window color where the text and controls sit.
+    Rectangle {
+        anchors.fill: parent
+        gradient: Gradient {
+            orientation: root.wide ? Gradient.Horizontal : Gradient.Vertical
+            GradientStop { position: 0.0; color: root.theme.withAlpha(root.theme.bgWindow, 0.10) }
+            GradientStop { position: 0.45; color: root.theme.withAlpha(root.theme.bgWindow, 0.30) }
+            GradientStop { position: 1.0; color: root.theme.withAlpha(root.theme.bgWindow, 0.72) }
+        }
+    }
+
+    // Capture background clicks so the list underneath doesn't receive stray taps
     MouseArea {
         anchors.fill: parent
     }
 
-    ColumnLayout {
-        anchors.fill: parent
-        anchors.leftMargin: 20
-        anchors.rightMargin: 20
-        anchors.topMargin: 12
-        anchors.bottomMargin: 20
-        spacing: 14
+    // ── Header: minimize · audio format · theme ──
+    Item {
+        id: header
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.leftMargin: 16
+        anchors.rightMargin: 16
+        anchors.topMargin: 6
+        height: 58
 
-        // Pull-down drag handle + header bar
-        Item {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 52
-
-            MouseArea {
-                id: dismissDragArea
-                anchors.fill: parent
-                property real startY: 0
-                onPressed: function(mouse) {
-                    startY = mouse.y
-                    root.dragDismissY = 0
-                }
-                onPositionChanged: function(mouse) {
-                    if (pressed) {
-                        root.dragDismissY = Math.max(0, mouse.y - startY)
-                    }
-                }
-                onReleased: {
-                    if (root.dragDismissY > 90) {
-                        root.dragDismissY = 0
-                        root.closeRequested()
-                    } else {
-                        root.dragDismissY = 0
-                    }
-                }
-                onCanceled: root.dragDismissY = 0
+        // Pull-down to dismiss
+        MouseArea {
+            id: dismissDragArea
+            anchors.fill: parent
+            hoverEnabled: true
+            property real startY: 0
+            onPressed: function(mouse) {
+                startY = mouse.y
+                root.dragDismissY = 0
             }
+            onPositionChanged: function(mouse) {
+                if (pressed)
+                    root.dragDismissY = Math.max(0, mouse.y - startY)
+            }
+            onReleased: {
+                var dismiss = root.dragDismissY > 90
+                root.dragDismissY = 0
+                if (dismiss)
+                    root.closeRequested()
+            }
+            onCanceled: root.dragDismissY = 0
+        }
 
-            ColumnLayout {
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: parent.top
+            width: dismissDragArea.pressed ? 48 : 36
+            height: 4
+            radius: 2
+            color: root.theme.textMuted
+            opacity: dismissDragArea.pressed ? 0.9 : (dismissDragArea.containsMouse ? 0.6 : 0.35)
+            Behavior on width { NumberAnimation { duration: 160; easing.type: Easing.OutBack } }
+            Behavior on opacity { NumberAnimation { duration: 120 } }
+        }
+
+        IconButton {
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.verticalCenterOffset: 4
+            theme: root.theme
+            size: 40
+            iconSize: 20
+            icon: "chevron-down"
+            tooltip: qsTr("Minimize player")
+            tooltipShortcut: "Escape"
+            onClicked: root.closeRequested()
+        }
+
+        Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.verticalCenterOffset: 4
+            visible: root.player.hasTrack
+            width: Math.min(specLbl.implicitWidth + 24, parent.width - 120)
+            height: 26
+            radius: 13
+            color: root.theme.bgChip
+            border.color: root.theme.borderGlass
+            border.width: 1
+
+            Label {
+                id: specLbl
                 anchors.fill: parent
-                spacing: 4
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                verticalAlignment: Text.AlignVCenter
+                horizontalAlignment: Text.AlignHCenter
+                text: root.formatAudioSpecFn(root.player.currentFormat, root.player.sampleRate, root.player.channels)
+                color: root.theme.textSecondary
+                font.pixelSize: 11
+                font.weight: Font.Medium
+                font.letterSpacing: 0.3
+                elide: Text.ElideRight
+            }
+        }
+
+        IconButton {
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.verticalCenterOffset: 4
+            theme: root.theme
+            size: 40
+            iconSize: 18
+            icon: root.theme.isLight ? "sun" : (root.theme.isOled ? "contrast" : "moon")
+            tooltip: qsTr("Theme: %1 (click to switch)").arg(root.player.themeDisplayName)
+            onClicked: root.player.cycleThemeMode()
+        }
+    }
+
+    // ── Content: artwork + info / controls ──
+    Item {
+        id: content
+        anchors.top: header.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.topMargin: root.wide ? 8 : 12
+        anchors.leftMargin: root.wide ? 56 : 20
+        anchors.rightMargin: root.wide ? 56 : 20
+        anchors.bottomMargin: root.wide ? 48 : 24
+
+        readonly property real gap: root.wide ? 64 : 28
+        readonly property real infoWidth: root.wide
+            ? Math.min(460, (width - gap) * 0.5)
+            : Math.min(width, 520)
+        readonly property real artSize: root.wide
+            ? Math.max(0, Math.min(height, width - infoWidth - gap, 560))
+            : Math.max(0, Math.min(width, height - info.implicitHeight - gap, 440))
+        // Wide: art + info centered as one group. Narrow: art fills the space above the info.
+        readonly property real groupX: root.wide ? (width - (artSize + gap + infoWidth)) / 2 : 0
+
+        Item {
+            id: artCard
+            width: content.artSize
+            height: width
+            visible: width >= 80
+            x: root.wide ? content.groupX : (content.width - width) / 2
+            y: root.wide
+               ? (content.height - height) / 2
+               : Math.max(0, (content.height - info.implicitHeight - content.gap - height) / 2)
+
+            // Playful breath: the cover settles back a little while paused.
+            scale: root.player.playing || !root.player.hasTrack ? 1.0 : 0.9
+            Behavior on scale { NumberAnimation { duration: 520; easing.type: Easing.OutBack; easing.overshoot: 1.4 } }
+
+            // Glow source: a blurred copy of the cover (or the accent gradient) bleeds out behind it.
+            Item {
+                id: glowSource
+                anchors.fill: parent
+                visible: false
+
+                CrossfadeImage {
+                    id: glowImage
+                    anchors.fill: parent
+                    source: root.artUrl
+                    sourceSize: 96
+                    duration: 700
+                }
 
                 Rectangle {
-                    Layout.alignment: Qt.AlignHCenter
-                    width: 44
-                    height: 4
-                    radius: 2
-                    color: root.theme.borderStrong
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
-
-                    ToolButton {
-                        text: "▼"
-                        implicitWidth: 42
-                        implicitHeight: 42
-                        PillToolTip {
-                            theme: root.theme
-                            hovered: parent.hovered
-                            pressed: parent.pressed
-                            text: qsTr("Minimize Player")
-                            shortcut: "Escape"
-                        }
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("Close full-screen player")
-                        onClicked: root.closeRequested()
-                    }
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 1
-
-                        Label {
-                            Layout.fillWidth: true
-                            horizontalAlignment: Text.AlignHCenter
-                            text: qsTr("Now Playing")
-                            color: root.theme.textPrimary
-                            font.pixelSize: 14
-                            font.weight: Font.DemiBold
-                        }
-
-                        Label {
-                            Layout.fillWidth: true
-                            horizontalAlignment: Text.AlignHCenter
-                            text: player.hasTrack
-                                ? root.formatAudioSpecFn(player.currentFormat, player.sampleRate, player.channels)
-                                : qsTr("Offline Audio Engine")
-                            color: root.theme.textSecondary
-                            font.pixelSize: 11
-                            elide: Text.ElideRight
-                        }
-                    }
-
-                    ToolButton {
-                        text: root.theme.isLight ? "☀" : (root.theme.isOled ? "●" : "☾")
-                        implicitWidth: 42
-                        implicitHeight: 42
-                        PillToolTip {
-                            theme: root.theme
-                            hovered: parent.hovered
-                            pressed: parent.pressed
-                            text: qsTr("Theme: %1 (Click to switch)").arg(player.themeDisplayName)
-                        }
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("Switch theme, currently %1").arg(player.themeDisplayName)
-                        onClicked: player.cycleThemeMode()
-                    }
-                }
-            }
-        }
-
-        // Large Album Artwork
-        Item {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            Layout.minimumHeight: 160
-
-            readonly property real artSize: Math.min(width - 16, height - 8, 340)
-
-            Rectangle {
-                anchors.centerIn: parent
-                width: parent.artSize
-                height: parent.artSize
-                radius: 16
-                color: root.theme.bgArtwork
-                border.color: root.theme.borderSubtle
-                border.width: 1
-                clip: true
-
-                Image {
                     anchors.fill: parent
-                    source: player.currentArtworkUrl || ""
-                    fillMode: Image.PreserveAspectCrop
-                    asynchronous: true
-                    cache: true
-                    visible: status === Image.Ready
+                    z: -1
+                    radius: root.theme.radiusLg
+                    opacity: glowImage.hasImage ? 0.0 : 1.0
+                    Behavior on opacity { NumberAnimation { duration: 700; easing.type: Easing.InOutQuad } }
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0.0; color: root.theme.accent }
+                        GradientStop { position: 1.0; color: root.theme.accentAlt }
+                    }
                 }
+            }
 
-                Label {
-                    anchors.centerIn: parent
-                    visible: !player.currentArtworkUrl || player.currentArtworkUrl.length === 0
-                    text: "♫"
-                    color: root.theme.textMuted
-                    font.pixelSize: Math.max(48, parent.width * 0.28)
-                    Accessible.ignored: true
-                }
+            MultiEffect {
+                anchors.fill: parent
+                anchors.leftMargin: -22
+                anchors.rightMargin: -22
+                anchors.topMargin: -6
+                anchors.bottomMargin: -36
+                source: glowSource
+                visible: root.glowStrength > 0.001
+                autoPaddingEnabled: true
+                blurEnabled: true
+                blur: 1.0
+                blurMax: 64
+                blurMultiplier: 1.2 + root.glowStrength
+                saturation: 0.75
+                brightness: 0.16 * Math.min(1.6, root.glowGain)
+                opacity: Math.min(1.0, root.glowGain * (root.player.playing ? 0.9 : 0.55))
+                Behavior on opacity { NumberAnimation { duration: 600; easing.type: Easing.OutCubic } }
+            }
+
+            ArtworkImage {
+                anchors.fill: parent
+                theme: root.theme
+                source: root.artUrl
+                radius: root.theme.radiusLg
+                sourceSize: 1024
+                fadeDuration: 500
             }
         }
 
-        // Track Title, Artist & Album
         ColumnLayout {
-            Layout.fillWidth: true
-            Layout.maximumWidth: 560
-            Layout.alignment: Qt.AlignHCenter
-            spacing: 4
+            id: info
+            width: content.infoWidth
+            x: root.wide ? content.groupX + content.artSize + content.gap : (content.width - width) / 2
+            y: root.wide ? (content.height - implicitHeight) / 2 : content.height - implicitHeight
+            spacing: 0
 
+            // Title, artist, album
             Label {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignHCenter
-                text: player.currentTitle
+                text: root.player.hasTrack ? root.player.currentTitle : qsTr("Nothing playing")
                 color: root.theme.textPrimary
-                font.pixelSize: 22
+                font.pixelSize: root.wide ? 28 : 22
                 font.weight: Font.Bold
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
                 elide: Text.ElideRight
             }
 
             Label {
                 Layout.fillWidth: true
+                Layout.topMargin: 6
                 horizontalAlignment: Text.AlignHCenter
-                text: player.currentAlbum.length > 0
-                    ? qsTr("%1 — %2").arg(player.currentArtist).arg(player.currentAlbum)
-                    : player.currentArtist
-                color: root.theme.textSecondary
-                font.pixelSize: 14
+                text: root.player.hasTrack ? root.player.currentArtist : qsTr("Pick a song and let it glow.")
+                color: root.player.hasTrack ? root.theme.textSecondary : root.theme.textMuted
+                font.pixelSize: root.wide ? 17 : 15
+                font.weight: Font.Medium
                 elide: Text.ElideRight
             }
-        }
 
-        // Waveform progress scrubber with timestamps
-        ColumnLayout {
-            Layout.fillWidth: true
-            Layout.maximumWidth: 560
-            Layout.alignment: Qt.AlignHCenter
-            spacing: 6
-
-            WaveformScrubber {
-                id: fullScrubber
+            Label {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 52
+                Layout.topMargin: 3
+                visible: root.player.hasTrack && root.player.currentAlbum.length > 0
+                horizontalAlignment: Text.AlignHCenter
+                text: root.player.currentAlbum
+                color: root.theme.textMuted
+                font.pixelSize: 13
+                elide: Text.ElideRight
+            }
+
+            // Waveform scrubber with timestamps
+            WaveformScrubber {
+                id: scrubber
+                Layout.fillWidth: true
+                Layout.topMargin: root.wide ? 32 : 24
+                Layout.preferredHeight: 56
                 theme: root.theme
                 peaks: root.waveformPeaks
-                positionSecs: player.positionSecs
-                durationSecs: player.durationSecs
-                interactive: player.hasTrack
-                loading: player.waveformLoading
+                positionSecs: root.player.positionSecs
+                durationSecs: root.player.durationSecs
+                interactive: root.player.hasTrack
+                loading: root.player.waveformLoading
                 compact: true
                 formatTimeFn: root.formatTimeFn
                 onSeekRequested: function(targetSecs) {
-                    player.seekTo(targetSecs)
+                    root.player.seekTo(targetSecs)
                 }
             }
 
             RowLayout {
                 Layout.fillWidth: true
+                Layout.topMargin: 4
+                Layout.leftMargin: 4
+                Layout.rightMargin: 4
 
                 Label {
-                    text: root.formatTimeFn(fullScrubber.displaySecs)
+                    text: root.formatTimeFn(scrubber.displaySecs)
                     color: root.theme.textSecondary
                     font.pixelSize: 12
-                    font.family: "monospace"
+                    font.weight: Font.Medium
+                    font.features: { "tnum": 1 }
                 }
 
-                Item { Layout.fillWidth: true }
-
                 Label {
-                    visible: player.waveformLoading && player.hasTrack
-                    text: qsTr("Analyzing waveform...")
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    opacity: root.player.waveformLoading && root.player.hasTrack ? 1.0 : 0.0
+                    Behavior on opacity { NumberAnimation { duration: 220 } }
+                    text: qsTr("Analyzing waveform…")
                     color: root.theme.textMuted
                     font.pixelSize: 11
+                    elide: Text.ElideRight
                 }
-
-                Item { Layout.fillWidth: true }
 
                 Label {
-                    text: root.formatTimeFn(player.durationSecs)
-                    color: root.theme.textSecondary
+                    text: root.formatTimeFn(root.player.durationSecs)
+                    color: root.theme.textMuted
                     font.pixelSize: 12
-                    font.family: "monospace"
+                    font.weight: Font.Medium
+                    font.features: { "tnum": 1 }
                 }
             }
-        }
 
-        // Primary touch-friendly transport controls
-        RowLayout {
-            Layout.alignment: Qt.AlignHCenter
-            spacing: 12
+            // Transport
+            Row {
+                Layout.alignment: Qt.AlignHCenter
+                Layout.topMargin: root.wide ? 22 : 16
+                spacing: root.wide ? 18 : 10
 
-            Button {
-                implicitWidth: 50
-                implicitHeight: 44
-                text: player.shuffleMode === "Smart" ? "⇄★" : "⇄"
-                highlighted: player.shuffleMode !== "Off"
-                PillToolTip {
+                IconButton {
+                    anchors.verticalCenter: parent.verticalCenter
                     theme: root.theme
-                    hovered: parent.hovered
-                    pressed: parent.pressed
-                    text: qsTr("Shuffle: %1").arg(player.shuffleMode)
+                    size: 44
+                    iconSize: 19
+                    icon: "shuffle"
+                    active: root.player.shuffleMode !== "Off"
+                    tooltip: qsTr("Shuffle: %1").arg(root.player.shuffleMode)
+                    tooltipShortcut: "S"
+                    onClicked: root.player.cycleShuffleMode()
                 }
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("Shuffle mode, currently %1").arg(player.shuffleMode)
-                onClicked: player.cycleShuffleMode()
-            }
 
-            Button {
-                implicitWidth: 52
-                implicitHeight: 48
-                text: "⏮"
-                font.pixelSize: 18
-                enabled: player.canGoPrevious || player.hasTrack
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("Previous track")
-                onClicked: player.previousTrack()
-            }
-
-            Button {
-                implicitWidth: 68
-                implicitHeight: 58
-                text: player.playing ? "❚❚" : "▶"
-                font.pixelSize: 22
-                highlighted: true
-                enabled: player.hasTrack
-                Accessible.role: Accessible.Button
-                Accessible.name: player.playing ? qsTr("Pause") : qsTr("Play")
-                onClicked: player.togglePlayback()
-            }
-
-            Button {
-                implicitWidth: 52
-                implicitHeight: 48
-                text: "⏭"
-                font.pixelSize: 18
-                enabled: player.canGoNext
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("Next track")
-                onClicked: player.nextTrack()
-            }
-
-            Button {
-                implicitWidth: 50
-                implicitHeight: 44
-                text: player.repeatMode === "One" ? "↻1" : "↻"
-                highlighted: player.repeatMode !== "Off"
-                PillToolTip {
+                IconButton {
+                    anchors.verticalCenter: parent.verticalCenter
                     theme: root.theme
-                    hovered: parent.hovered
-                    pressed: parent.pressed
-                    text: qsTr("Repeat: %1").arg(player.repeatMode)
+                    size: 52
+                    iconSize: 24
+                    icon: "previous"
+                    enabled: root.player.canGoPrevious || root.player.hasTrack
+                    tooltip: qsTr("Previous track")
+                    tooltipShortcut: "Ctrl+Left"
+                    onClicked: root.player.previousTrack()
                 }
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("Repeat mode, currently %1").arg(player.repeatMode)
-                onClicked: player.cycleRepeatMode()
-            }
-        }
 
-        // Volume slider
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.maximumWidth: 560
-            Layout.alignment: Qt.AlignHCenter
-            spacing: 8
+                IconButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    theme: root.theme
+                    primary: true
+                    size: 72
+                    iconSize: 28
+                    icon: root.player.playing ? "pause" : "play"
+                    enabled: root.player.hasTrack
+                    tooltip: root.player.playing ? qsTr("Pause") : qsTr("Play")
+                    tooltipShortcut: "Space"
+                    onClicked: root.player.togglePlayback()
+                }
 
-            ToolButton {
-                text: player.volume <= 0.001 ? qsTr("Muted") : qsTr("Vol")
-                implicitHeight: 36
-                Accessible.role: Accessible.Button
-                Accessible.name: player.volume <= 0.001 ? qsTr("Unmute audio") : qsTr("Mute audio")
-                onClicked: {
-                    if (player.volume > 0.001) {
-                        root.lastNonZeroVolume = player.volume
-                        player.applyVolume(0.0)
-                    } else {
-                        player.applyVolume(root.lastNonZeroVolume > 0.05 ? root.lastNonZeroVolume : 1.0)
-                    }
+                IconButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    theme: root.theme
+                    size: 52
+                    iconSize: 24
+                    icon: "next"
+                    enabled: root.player.canGoNext
+                    tooltip: qsTr("Next track")
+                    tooltipShortcut: "Ctrl+Right"
+                    onClicked: root.player.nextTrack()
+                }
+
+                IconButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    theme: root.theme
+                    size: 44
+                    iconSize: 19
+                    icon: root.player.repeatMode === "One" ? "repeat-one" : "repeat"
+                    active: root.player.repeatMode !== "Off"
+                    tooltip: qsTr("Repeat: %1").arg(root.player.repeatMode)
+                    tooltipShortcut: "R"
+                    onClicked: root.player.cycleRepeatMode()
                 }
             }
 
-            Slider {
-                id: fullVolSlider
+            // Volume
+            RowLayout {
                 Layout.fillWidth: true
-                from: 0.0
-                to: 1.0
-                value: player.volume
-                Accessible.role: Accessible.Slider
-                Accessible.name: qsTr("Volume, %1 percent").arg(Math.round(value * 100))
+                Layout.topMargin: root.wide ? 24 : 18
+                spacing: 8
 
-                Connections {
-                    target: root.player
-                    function onVolumeChanged() {
-                        if (!fullVolSlider.pressed) {
-                            fullVolSlider.value = player.volume
+                VolumeControl {
+                    id: volumeControl
+                    Layout.fillWidth: true
+                    // Ignore the implicit width so the stretched rail doesn't feed back into the layout
+                    Layout.preferredWidth: 1
+                    theme: root.theme
+                    volume: root.player.volume
+                    sliderWidth: Math.max(60, width - 38)
+                    onMuteToggled: root.muteToggled()
+                    onVolumeMoved: function(value) { root.volumeMoved(value) }
+                }
+
+                Label {
+                    Layout.preferredWidth: 36
+                    horizontalAlignment: Text.AlignRight
+                    text: Math.round(volumeControl.shownValue * 100) + "%"
+                    color: root.theme.textMuted
+                    font.pixelSize: 12
+                    font.weight: Font.Medium
+                    font.features: { "tnum": 1 }
+                }
+            }
+
+            // Quick actions: speed · EQ · queue
+            Row {
+                Layout.alignment: Qt.AlignHCenter
+                Layout.topMargin: root.wide ? 20 : 14
+                spacing: 8
+
+                IconButton {
+                    id: speedButton
+                    theme: root.theme
+                    tonal: true
+                    size: 34
+                    iconSize: 15
+                    icon: "gauge"
+                    text: (Math.abs(root.player.playbackSpeed - Math.round(root.player.playbackSpeed)) < 0.001
+                           ? root.player.playbackSpeed.toFixed(1)
+                           : ("" + root.player.playbackSpeed)) + "×"
+                    active: Math.abs(root.player.playbackSpeed - 1.0) > 0.01
+                    tooltip: qsTr("Playback speed")
+                    onClicked: speedMenu.popup(speedButton, 0, -speedMenu.implicitHeight - 6)
+
+                    Menu {
+                        id: speedMenu
+                        Repeater {
+                            model: root.speedOptions
+                            MenuItem {
+                                required property var modelData
+                                text: modelData + "×"
+                                checkable: true
+                                checked: Math.abs(modelData - root.player.playbackSpeed) < 0.02
+                                onTriggered: root.player.applyPlaybackSpeed(modelData)
+                            }
                         }
                     }
                 }
 
-                onMoved: {
-                    if (value > 0.001) {
-                        root.lastNonZeroVolume = value
+                IconButton {
+                    theme: root.theme
+                    tonal: true
+                    size: 34
+                    iconSize: 15
+                    icon: "equalizer"
+                    text: root.player.eqBypassed ? qsTr("EQ off") : root.player.activeEqPreset
+                    tooltip: qsTr("Open equalizer")
+                    onClicked: {
+                        root.closeRequested()
+                        root.openEqualizerRequested()
                     }
-                    player.applyVolume(value)
                 }
-            }
 
-            Label {
-                Layout.preferredWidth: 38
-                text: Math.round(player.volume * 100) + "%"
-                color: root.theme.textSecondary
-                font.pixelSize: 12
-                font.family: "monospace"
-                horizontalAlignment: Text.AlignRight
-            }
-        }
-
-        // Secondary quick actions (Speed, EQ, Queue)
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.maximumWidth: 560
-            Layout.alignment: Qt.AlignHCenter
-            spacing: 10
-
-            Button {
-                Layout.fillWidth: true
-                implicitHeight: 40
-                text: qsTr("Speed: %1x").arg(player.playbackSpeed.toFixed(2).replace(/\.?0+$/, ""))
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("Cycle playback speed, currently %1 times").arg(player.playbackSpeed)
-                onClicked: root.cycleSpeedFn()
-            }
-
-            Button {
-                Layout.fillWidth: true
-                implicitHeight: 40
-                text: player.eqBypassed ? qsTr("EQ: Off") : qsTr("EQ: %1").arg(player.activeEqPreset)
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("Open 10-band equalizer")
-                onClicked: {
-                    root.closeRequested()
-                    root.openEqualizerRequested()
-                }
-            }
-
-            Button {
-                Layout.fillWidth: true
-                implicitHeight: 40
-                text: player.queueCount > 0 ? qsTr("Queue (%1)").arg(player.queueCount) : qsTr("Queue")
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("Open playback queue")
-                onClicked: {
-                    root.closeRequested()
-                    root.openQueueRequested()
+                IconButton {
+                    theme: root.theme
+                    tonal: true
+                    size: 34
+                    iconSize: 15
+                    icon: "queue"
+                    text: root.player.queueCount > 0 ? qsTr("Queue · %1").arg(root.player.queueCount) : qsTr("Queue")
+                    tooltip: qsTr("Open playback queue")
+                    tooltipShortcut: "Q"
+                    onClicked: {
+                        root.closeRequested()
+                        root.openQueueRequested()
+                    }
                 }
             }
         }

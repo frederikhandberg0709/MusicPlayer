@@ -14,6 +14,8 @@ Item {
     property var tooltipShortcut: undefined
     property bool active: false
     property bool primary: false
+    // Resting chip background (soft fill + hairline) instead of fully transparent
+    property bool tonal: false
     property int size: primary ? 46 : 34
     property int iconSize: primary ? 20 : 17
     property string text: ""
@@ -23,7 +25,7 @@ Item {
     readonly property bool hovered: mouse.containsMouse
     readonly property bool pressed: mouse.pressed
 
-    implicitWidth: text.length > 0 ? Math.max(size, label.implicitWidth + 24) : size
+    implicitWidth: text.length > 0 ? Math.max(size, contentRow.implicitWidth + 24) : size
     implicitHeight: size
     opacity: enabled ? 1.0 : 0.35
     activeFocusOnTab: enabled
@@ -48,7 +50,10 @@ Item {
                ? root.theme.accent
                : (root.active
                   ? root.theme.navSelected
-                  : (root.pressed ? root.theme.bgPressed : (root.hovered ? root.theme.bgHover : "transparent")))
+                  : (root.pressed ? root.theme.bgPressed
+                                  : (root.hovered ? root.theme.bgHover : (root.tonal ? root.theme.bgChip : "transparent"))))
+        border.color: root.tonal && !root.primary ? root.theme.borderGlass : "transparent"
+        border.width: root.tonal && !root.primary ? 1 : 0
         gradient: root.primary ? accentGradient : null
         Behavior on color { ColorAnimation { duration: 120 } }
 
@@ -83,6 +88,7 @@ Item {
     }
 
     Row {
+        id: contentRow
         anchors.centerIn: parent
         spacing: 6
 

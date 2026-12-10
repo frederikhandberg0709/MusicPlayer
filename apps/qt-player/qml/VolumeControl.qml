@@ -8,6 +8,8 @@ Row {
 
     required property var theme
     required property real volume
+    // Length of the slider rail; stretch it where there is room (full-screen player).
+    property real sliderWidth: 104
 
     signal volumeMoved(real value)
     signal muteToggled()
@@ -30,7 +32,7 @@ Row {
     Item {
         id: track
         anchors.verticalCenter: parent.verticalCenter
-        width: 104
+        width: root.sliderWidth
         height: 24
         activeFocusOnTab: true
 

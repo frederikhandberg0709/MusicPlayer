@@ -204,6 +204,35 @@ Canvas {
             line(ctx, 12, 5, 12, 19)
             line(ctx, 5, 12, 19, 12)
             break
+        case "sun":
+            circle(ctx, 12, 12, 4, false)
+            for (var r = 0; r < 8; r++) {
+                var ra = r * Math.PI / 4
+                line(ctx, 12 + Math.cos(ra) * 7.5, 12 + Math.sin(ra) * 7.5, 12 + Math.cos(ra) * 9.5, 12 + Math.sin(ra) * 9.5)
+            }
+            break
+        case "moon":
+            ctx.beginPath()
+            // Crescent: outer disc minus a circle offset towards the top right
+            ctx.arc(12, 12, 8.5, 0.06, 4.65, false)
+            ctx.arc(16.5, 7.5, 6.4, 3.81, 0.898, true)
+            ctx.closePath()
+            ctx.stroke()
+            break
+        case "contrast":
+            circle(ctx, 12, 12, 9, false)
+            ctx.beginPath()
+            ctx.arc(12, 12, 9, -Math.PI / 2, Math.PI / 2, false)
+            ctx.closePath()
+            ctx.fill()
+            break
+        case "gauge":
+            ctx.beginPath()
+            ctx.arc(12, 14, 9, Math.PI * 0.85, Math.PI * 2.15, false)
+            ctx.stroke()
+            line(ctx, 12, 14, 16.5, 9)
+            circle(ctx, 12, 14, 1.6, true)
+            break
         default:
             break
         }
