@@ -1,9 +1,38 @@
 use cxx_qt_build::{CxxQtBuilder, QmlModule};
 
 fn main() {
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if target_os == "macos" || target_os == "ios" {
+        println!("cargo:rerun-if-changed=platform/apple/apple_media_bridge.h");
+        println!("cargo:rerun-if-changed=platform/apple/apple_media_bridge.mm");
+
+        cc::Build::new()
+            .cpp(true)
+            .file("platform/apple/apple_media_bridge.mm")
+            .include("platform/apple")
+            .flag("-fobjc-arc")
+            .flag("-std=c++17")
+            .compile("apple_media_bridge");
+
+        println!("cargo:rustc-link-lib=framework=Foundation");
+        println!("cargo:rustc-link-lib=framework=MediaPlayer");
+        if target_os == "ios" {
+            println!("cargo:rustc-link-lib=framework=AVFoundation");
+            println!("cargo:rustc-link-lib=framework=UIKit");
+        } else {
+            println!("cargo:rustc-link-lib=framework=AppKit");
+        }
+    }
+
     CxxQtBuilder::new_qml_module(
         QmlModule::new("Music.Player")
             .qml_file("qml/Main.qml")
+            .qml_file("qml/ThemePalette.qml")
+            .qml_file("qml/WaveformScrubber.qml")
+            .qml_file("qml/TrackTableView.qml")
+            .qml_file("qml/MobileMiniPlayer.qml")
+            .qml_file("qml/FullScreenPlayer.qml")
+            .qml_file("qml/ShortcutsDialog.qml")
             .qml_file("qml/PlaylistsView.qml")
             .qml_file("qml/SearchView.qml")
             .qml_file("qml/QueuePanel.qml")

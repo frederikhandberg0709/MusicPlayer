@@ -9,6 +9,7 @@ pub mod dsp;
 pub mod engine;
 pub mod output;
 pub mod resample;
+pub mod waveform;
 
 use std::path::PathBuf;
 use thiserror::Error;
@@ -24,6 +25,10 @@ pub use output::{
 };
 pub use resample::{
     remix_interleaved_to_channels, StreamingResampler, MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED,
+};
+pub use waveform::{
+    extract_waveform_peaks, extract_waveform_peaks_from_decoder, WaveformPeaks,
+    DEFAULT_WAVEFORM_BINS, MAX_WAVEFORM_BINS,
 };
 
 #[derive(Debug, Error)]

@@ -6,6 +6,7 @@ Item {
     id: root
 
     required property var player
+    required property var theme
     required property bool isCompact
     required property var formatTimeFn
 
@@ -91,12 +92,16 @@ Item {
                 Layout.fillWidth: true
                 placeholderText: qsTr("Instant search songs, playlists, artists, albums... (Ctrl/Cmd+F)")
                 font.pixelSize: 14
+                Accessible.role: Accessible.EditableText
+                Accessible.name: qsTr("Search library")
                 onTextChanged: root.refreshSearch()
             }
 
             Button {
                 visible: searchField.text.length > 0
                 text: qsTr("Clear")
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("Clear search query")
                 onClicked: {
                     searchField.text = ""
                     searchField.forceActiveFocus()
@@ -169,7 +174,7 @@ Item {
             Label {
                 visible: !root.isCompact
                 text: qsTr("%1 ms").arg(root.elapsedMs.toFixed(2))
-                color: "#60A5FA"
+                color: root.theme.accentBright
                 font.pixelSize: 12
                 font.family: "monospace"
             }
@@ -199,15 +204,15 @@ Item {
                     Layout.fillWidth: true
                     implicitHeight: 120
                     radius: 10
-                    color: "#171920"
-                    border.color: "#262A36"
+                    color: root.theme.bgSurface
+                    border.color: root.theme.borderSubtle
 
                     Label {
                         anchors.centerIn: parent
                         text: player.libraryTrackCount === 0
                               ? qsTr("Add a music folder in Library to start searching.")
                               : qsTr("No matching songs, playlists, artists, or albums for current filters.")
-                        color: "#9CA3AF"
+                        color: root.theme.textSecondary
                         font.pixelSize: 13
                     }
                 }
@@ -220,7 +225,7 @@ Item {
 
                     Label {
                         text: qsTr("Playlists (%1)").arg(root.resultPlaylists.length)
-                        color: "#F3F4F6"
+                        color: root.theme.textPrimary
                         font.pixelSize: 15
                         font.weight: Font.DemiBold
                     }
@@ -234,8 +239,8 @@ Item {
                             delegate: Rectangle {
                                 required property var modelData
                                 radius: 8
-                                color: plHitMouse.containsMouse ? "#1E222E" : "#171920"
-                                border.color: "#262A36"
+                                color: plHitMouse.containsMouse ? root.theme.bgRowHover : root.theme.bgSurface
+                                border.color: root.theme.borderSubtle
                                 implicitWidth: Math.min(resultsCol.width, Math.max(180, plHitRow.implicitWidth + 24))
                                 implicitHeight: 46
 
@@ -260,7 +265,7 @@ Item {
 
                                         Label {
                                             text: modelData.name
-                                            color: "#F9FAFB"
+                                            color: root.theme.textPrimary
                                             font.pixelSize: 13
                                             font.weight: Font.Medium
                                             elide: Text.ElideRight
@@ -268,7 +273,7 @@ Item {
 
                                         Label {
                                             text: qsTr("%1 tracks").arg(modelData.trackCount)
-                                            color: "#9CA3AF"
+                                            color: root.theme.textSecondary
                                             font.pixelSize: 11
                                         }
                                     }
@@ -277,6 +282,8 @@ Item {
                                         text: "▶"
                                         implicitWidth: 28
                                         implicitHeight: 28
+                                        Accessible.role: Accessible.Button
+                                        Accessible.name: qsTr("Play playlist %1").arg(modelData.name)
                                         onClicked: player.playPlaylist(modelData.id, 0, false)
                                     }
                                 }
@@ -293,7 +300,7 @@ Item {
 
                     Label {
                         text: qsTr("Artists (%1)").arg(root.resultArtists.length)
-                        color: "#F3F4F6"
+                        color: root.theme.textPrimary
                         font.pixelSize: 15
                         font.weight: Font.DemiBold
                     }
@@ -307,8 +314,8 @@ Item {
                             delegate: Rectangle {
                                 required property var modelData
                                 radius: 18
-                                color: artHitMouse.containsMouse ? "#1E293B" : "#171920"
-                                border.color: "#2B3245"
+                                color: artHitMouse.containsMouse ? root.theme.bgRowSelected : root.theme.bgSurface
+                                border.color: root.theme.borderSubtle
                                 implicitWidth: artHitRow.implicitWidth + 24
                                 implicitHeight: 38
 
@@ -327,14 +334,14 @@ Item {
 
                                     Label {
                                         text: modelData.artist
-                                        color: "#F9FAFB"
+                                        color: root.theme.textPrimary
                                         font.pixelSize: 13
                                         font.weight: Font.Medium
                                     }
 
                                     Label {
                                         text: qsTr("(%1)").arg(modelData.trackCount)
-                                        color: "#9CA3AF"
+                                        color: root.theme.textSecondary
                                         font.pixelSize: 11
                                     }
                                 }
@@ -351,7 +358,7 @@ Item {
 
                     Label {
                         text: qsTr("Albums (%1)").arg(root.resultAlbums.length)
-                        color: "#F3F4F6"
+                        color: root.theme.textPrimary
                         font.pixelSize: 15
                         font.weight: Font.DemiBold
                     }
@@ -367,8 +374,8 @@ Item {
                                 width: root.isCompact ? Math.floor((resultsCol.width - 8) / 2) : 220
                                 height: 64
                                 radius: 8
-                                color: albHitMouse.containsMouse ? "#1E222E" : "#171920"
-                                border.color: "#262A36"
+                                color: albHitMouse.containsMouse ? root.theme.bgRowHover : root.theme.bgSurface
+                                border.color: root.theme.borderSubtle
 
                                 MouseArea {
                                     id: albHitMouse
@@ -387,7 +394,7 @@ Item {
                                         Layout.preferredWidth: 44
                                         Layout.preferredHeight: 44
                                         radius: 6
-                                        color: "#232736"
+                                        color: root.theme.bgArtwork
                                         clip: true
 
                                         Image {
@@ -403,8 +410,9 @@ Item {
                                             anchors.centerIn: parent
                                             visible: !modelData.artworkUrl || modelData.artworkUrl.length === 0
                                             text: "♫"
-                                            color: "#6B7280"
+                                            color: root.theme.textMuted
                                             font.pixelSize: 18
+                                            Accessible.ignored: true
                                         }
                                     }
 
@@ -415,7 +423,7 @@ Item {
                                         Label {
                                             Layout.fillWidth: true
                                             text: modelData.album
-                                            color: "#F9FAFB"
+                                            color: root.theme.textPrimary
                                             font.pixelSize: 13
                                             font.weight: Font.Medium
                                             elide: Text.ElideRight
@@ -424,7 +432,7 @@ Item {
                                         Label {
                                             Layout.fillWidth: true
                                             text: qsTr("%1 • %2 tracks").arg(modelData.artist).arg(modelData.trackCount)
-                                            color: "#9CA3AF"
+                                            color: root.theme.textSecondary
                                             font.pixelSize: 11
                                             elide: Text.ElideRight
                                         }
@@ -445,7 +453,7 @@ Item {
                         text: root.totalSongsCount > root.resultSongs.length
                               ? qsTr("Songs (showing %1 of %2)").arg(root.resultSongs.length).arg(root.totalSongsCount)
                               : qsTr("Songs (%1)").arg(root.totalSongsCount)
-                        color: "#F3F4F6"
+                        color: root.theme.textPrimary
                         font.pixelSize: 15
                         font.weight: Font.DemiBold
                         Layout.bottomMargin: 2
@@ -457,12 +465,15 @@ Item {
                             required property int index
                             required property var modelData
                             Layout.fillWidth: true
-                            implicitHeight: 54
+                            implicitHeight: root.isCompact ? 60 : 48
                             radius: 8
                             readonly property bool isCurrent: player.currentFilePath === modelData.absolutePath
-                            color: isCurrent ? "#1E293B" : (sMouse.containsMouse ? "#1A1D26" : "#15171E")
-                            border.color: isCurrent ? "#3B82F6" : "transparent"
+                            color: isCurrent ? root.theme.bgRowSelected : (sMouse.containsMouse ? root.theme.bgRowHover : root.theme.bgSurfaceAlt)
+                            border.color: isCurrent ? root.theme.borderAccent : "transparent"
                             border.width: 1
+
+                            Accessible.role: Accessible.ListItem
+                            Accessible.name: qsTr("%1 by %2, %3").arg(modelData.title).arg(modelData.artist).arg(modelData.format)
 
                             MouseArea {
                                 id: sMouse
@@ -479,10 +490,10 @@ Item {
                                 spacing: 10
 
                                 Rectangle {
-                                    Layout.preferredWidth: 38
-                                    Layout.preferredHeight: 38
+                                    Layout.preferredWidth: 36
+                                    Layout.preferredHeight: 36
                                     radius: 5
-                                    color: "#222634"
+                                    color: root.theme.bgArtwork
                                     clip: true
 
                                     Image {
@@ -498,8 +509,9 @@ Item {
                                         anchors.centerIn: parent
                                         visible: !modelData.artworkUrl || modelData.artworkUrl.length === 0
                                         text: "♪"
-                                        color: "#6B7280"
+                                        color: root.theme.textMuted
                                         font.pixelSize: 16
+                                        Accessible.ignored: true
                                     }
                                 }
 
@@ -510,7 +522,7 @@ Item {
                                     Label {
                                         Layout.fillWidth: true
                                         text: modelData.title
-                                        color: isCurrent ? "#93C5FD" : "#F9FAFB"
+                                        color: isCurrent ? root.theme.textAccent : root.theme.textPrimary
                                         font.pixelSize: 13
                                         font.weight: Font.Medium
                                         elide: Text.ElideRight
@@ -519,7 +531,7 @@ Item {
                                     Label {
                                         Layout.fillWidth: true
                                         text: qsTr("%1 • %2").arg(modelData.artist).arg(modelData.album)
-                                        color: "#9CA3AF"
+                                        color: root.theme.textSecondary
                                         font.pixelSize: 11
                                         elide: Text.ElideRight
                                     }
@@ -528,7 +540,7 @@ Item {
                                 Rectangle {
                                     visible: !root.isCompact
                                     radius: 4
-                                    color: modelData.lossless ? "#1E3A5F" : "#232736"
+                                    color: modelData.lossless ? root.theme.badgeLosslessBg : root.theme.badgeFormatBg
                                     implicitWidth: sFmt.implicitWidth + 10
                                     implicitHeight: sFmt.implicitHeight + 4
 
@@ -536,7 +548,7 @@ Item {
                                         id: sFmt
                                         anchors.centerIn: parent
                                         text: modelData.format
-                                        color: modelData.lossless ? "#60A5FA" : "#9CA3AF"
+                                        color: modelData.lossless ? root.theme.badgeLosslessText : root.theme.badgeFormatText
                                         font.pixelSize: 10
                                         font.weight: Font.Medium
                                     }
@@ -544,7 +556,7 @@ Item {
 
                                 Label {
                                     text: root.formatTimeFn(modelData.durationSecs)
-                                    color: "#9CA3AF"
+                                    color: root.theme.textSecondary
                                     font.pixelSize: 12
                                     font.family: "monospace"
                                 }
@@ -555,6 +567,8 @@ Item {
                                     implicitHeight: 28
                                     ToolTip.visible: hovered
                                     ToolTip.text: qsTr("Play Next")
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: qsTr("Play %1 next").arg(modelData.title)
                                     onClicked: player.playNext(modelData.id)
                                 }
 
@@ -563,6 +577,8 @@ Item {
                                     implicitHeight: 28
                                     ToolTip.visible: hovered
                                     ToolTip.text: qsTr("Add to Up Next Queue")
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: qsTr("Add %1 to queue").arg(modelData.title)
                                     onClicked: player.addToQueue(modelData.id)
                                 }
 
@@ -571,6 +587,8 @@ Item {
                                     implicitHeight: 28
                                     ToolTip.visible: hovered
                                     ToolTip.text: qsTr("Add to Playlist")
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: qsTr("Add %1 to playlist").arg(modelData.title)
                                     onClicked: root.requestAddTrackToPlaylist(modelData.id, modelData.title)
                                 }
                             }

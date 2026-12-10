@@ -6,6 +6,7 @@ Item {
     id: root
 
     required property var player
+    required property var theme
     required property bool isCompact
     required property var playlistsModel
     required property var songsModel
@@ -92,7 +93,7 @@ Item {
 
             Label {
                 text: qsTr("Playlists store lightweight virtual references — no audio files are copied.")
-                color: "#9CA3AF"
+                color: root.theme.textSecondary
                 font.pixelSize: 12
                 wrapMode: Text.Wrap
                 Layout.fillWidth: true
@@ -163,7 +164,7 @@ Item {
                 return qsTr("Delete \"%1\"? Your audio files on disk will not be touched.")
                     .arg(pl ? pl.name : "")
             }
-            color: "#D1D5DB"
+            color: root.theme.textPrimary
             wrapMode: Text.Wrap
         }
     }
@@ -230,7 +231,9 @@ Item {
                     width: ListView.view.width
                     height: 48
                     radius: 6
-                    color: "#1B1E27"
+                    color: root.theme.bgSurfaceAlt
+                    border.color: root.theme.borderSubtle
+                    border.width: root.theme.isLight ? 1 : 0
 
                     RowLayout {
                         anchors.fill: parent
@@ -245,7 +248,7 @@ Item {
                             Label {
                                 Layout.fillWidth: true
                                 text: modelData.title
-                                color: "#F9FAFB"
+                                color: root.theme.textPrimary
                                 font.pixelSize: 13
                                 elide: Text.ElideRight
                             }
@@ -253,7 +256,7 @@ Item {
                             Label {
                                 Layout.fillWidth: true
                                 text: qsTr("%1 • %2").arg(modelData.artist).arg(modelData.album)
-                                color: "#9CA3AF"
+                                color: root.theme.textSecondary
                                 font.pixelSize: 11
                                 elide: Text.ElideRight
                             }
@@ -261,6 +264,8 @@ Item {
 
                         Button {
                             text: qsTr("+ Add")
+                            Accessible.role: Accessible.Button
+                            Accessible.name: qsTr("Add %1 to playlist").arg(modelData.title)
                             onClicked: {
                                 player.addTrackToPlaylist(root.selectedPlaylistId, modelData.id)
                                 root.refreshSelectedTracks()
@@ -287,8 +292,8 @@ Item {
             Layout.preferredHeight: root.isCompact ? 190 : -1
             Layout.fillHeight: !root.isCompact
             radius: 10
-            color: "#171920"
-            border.color: "#262A36"
+            color: root.theme.bgSurface
+            border.color: root.theme.borderSubtle
             border.width: 1
 
             ColumnLayout {
@@ -302,7 +307,7 @@ Item {
 
                     Label {
                         text: qsTr("Playlists (%1)").arg(root.playlistsModel.length)
-                        color: "#F3F4F6"
+                        color: root.theme.textPrimary
                         font.pixelSize: 14
                         font.weight: Font.DemiBold
                         Layout.fillWidth: true
@@ -311,6 +316,8 @@ Item {
                     Button {
                         text: qsTr("+ New")
                         highlighted: true
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("Create new virtual playlist")
                         onClicked: createDialog.open()
                     }
                 }
@@ -318,6 +325,8 @@ Item {
                 Button {
                     Layout.fillWidth: true
                     text: qsTr("Import .m3u / .m3u8...")
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("Import M3U or M3U8 playlist file")
                     onClicked: root.requestImportM3u()
                 }
 
@@ -325,7 +334,7 @@ Item {
                     visible: root.playlistsModel.length === 0
                     Layout.fillWidth: true
                     text: qsTr("No playlists yet. Create one or import an M3U/M3U8 playlist.")
-                    color: "#9CA3AF"
+                    color: root.theme.textSecondary
                     font.pixelSize: 12
                     wrapMode: Text.Wrap
                 }
@@ -345,9 +354,12 @@ Item {
                         height: 52
                         radius: 8
                         readonly property bool isSelected: modelData.id === root.selectedPlaylistId
-                        color: isSelected ? "#1E293B" : (plMouse.containsMouse ? "#1E222E" : "#15171E")
-                        border.color: isSelected ? "#3B82F6" : "transparent"
+                        color: isSelected ? root.theme.bgRowSelected : (plMouse.containsMouse ? root.theme.bgRowHover : root.theme.bgSurfaceAlt)
+                        border.color: isSelected ? root.theme.borderAccent : "transparent"
                         border.width: 1
+
+                        Accessible.role: Accessible.ListItem
+                        Accessible.name: qsTr("Playlist %1, %2 tracks").arg(modelData.name).arg(modelData.trackCount)
 
                         MouseArea {
                             id: plMouse
@@ -368,7 +380,7 @@ Item {
                             Label {
                                 Layout.fillWidth: true
                                 text: modelData.name
-                                color: isSelected ? "#93C5FD" : "#F9FAFB"
+                                color: isSelected ? root.theme.textAccent : root.theme.textPrimary
                                 font.pixelSize: 13
                                 font.weight: Font.DemiBold
                                 elide: Text.ElideRight
@@ -384,7 +396,7 @@ Item {
                                       : qsTr("%1 tracks • %2")
                                             .arg(modelData.trackCount)
                                             .arg(root.formatTimeFn(modelData.totalDurationSecs))
-                                color: modelData.missingCount > 0 ? "#FBBF24" : "#9CA3AF"
+                                color: modelData.missingCount > 0 ? root.theme.warningText : root.theme.textSecondary
                                 font.pixelSize: 11
                                 elide: Text.ElideRight
                             }
@@ -399,8 +411,8 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             radius: 10
-            color: "#171920"
-            border.color: "#262A36"
+            color: root.theme.bgSurface
+            border.color: root.theme.borderSubtle
             border.width: 1
 
             readonly property var activePlaylist: root.selectedPlaylistObj()
@@ -416,7 +428,7 @@ Item {
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     text: qsTr("Virtual Playlists")
-                    color: "#F9FAFB"
+                    color: root.theme.textPrimary
                     font.pixelSize: 18
                     font.weight: Font.DemiBold
                 }
@@ -425,7 +437,7 @@ Item {
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     text: qsTr("Create a playlist or import an .m3u/.m3u8 file. Tracks stay in place with zero file duplication and automatically relink when moved between watched folders.")
-                    color: "#9CA3AF"
+                    color: root.theme.textSecondary
                     font.pixelSize: 13
                     wrapMode: Text.Wrap
                 }
@@ -465,7 +477,7 @@ Item {
                         Label {
                             Layout.fillWidth: true
                             text: parent.parent.parent.activePlaylist ? parent.parent.parent.activePlaylist.name : ""
-                            color: "#F9FAFB"
+                            color: root.theme.textPrimary
                             font.pixelSize: 20
                             font.weight: Font.DemiBold
                             elide: Text.ElideRight
@@ -480,7 +492,7 @@ Item {
                                     .arg(pl.trackCount)
                                     .arg(root.formatTimeFn(pl.totalDurationSecs))
                             }
-                            color: "#9CA3AF"
+                            color: root.theme.textSecondary
                             font.pixelSize: 12
                         }
                     }
@@ -535,7 +547,7 @@ Item {
                     Layout.fillWidth: true
                     Layout.topMargin: 16
                     text: qsTr("This playlist is empty. Use \"+ Add Songs\" above or click \"+Pl\" on any track in Library or Search.")
-                    color: "#9CA3AF"
+                    color: root.theme.textSecondary
                     font.pixelSize: 13
                     wrapMode: Text.Wrap
                 }
@@ -584,7 +596,7 @@ Item {
                             anchors.left: parent.left
                             anchors.right: parent.right
                             height: 2
-                            color: "#3B82F6"
+                            color: root.theme.borderAccent
                             z: 10
                         }
 
@@ -594,8 +606,8 @@ Item {
                             height: parent.height
                             radius: 8
                             opacity: rowContainer.isDragging ? 0.55 : (modelData.missing ? 0.65 : 1.0)
-                            color: rowContainer.isCurrent ? "#1E293B" : (rowMouse.containsMouse ? "#1E222E" : "#15171E")
-                            border.color: rowDropArea.containsDrag ? "#3B82F6" : (rowContainer.isCurrent ? "#3B82F6" : "transparent")
+                            color: rowContainer.isCurrent ? root.theme.bgRowSelected : (rowMouse.containsMouse ? root.theme.bgRowHover : root.theme.bgSurfaceAlt)
+                            border.color: rowDropArea.containsDrag ? root.theme.borderAccent : (rowContainer.isCurrent ? root.theme.borderAccent : "transparent")
                             border.width: 1
 
                             Drag.active: dragHandleMouse.drag.active
@@ -626,13 +638,14 @@ Item {
                                     Layout.preferredWidth: 24
                                     Layout.preferredHeight: 36
                                     radius: 4
-                                    color: dragHandleMouse.containsMouse ? "#252A38" : "transparent"
+                                    color: dragHandleMouse.containsMouse ? root.theme.bgElevated : "transparent"
 
                                     Label {
                                         anchors.centerIn: parent
                                         text: "⋮⋮"
-                                        color: "#6B7280"
+                                        color: root.theme.textMuted
                                         font.pixelSize: 14
+                                        Accessible.ignored: true
                                     }
 
                                     MouseArea {
@@ -669,7 +682,7 @@ Item {
 
                                 Label {
                                     text: (rowContainer.index + 1) + "."
-                                    color: "#6B7280"
+                                    color: root.theme.textMuted
                                     font.pixelSize: 12
                                     font.family: "monospace"
                                     Layout.preferredWidth: 26
@@ -681,7 +694,7 @@ Item {
                                     Layout.preferredWidth: 36
                                     Layout.preferredHeight: 36
                                     radius: 5
-                                    color: "#222634"
+                                    color: root.theme.bgArtwork
                                     clip: true
 
                                     Image {
@@ -697,8 +710,9 @@ Item {
                                         anchors.centerIn: parent
                                         visible: !modelData.artworkUrl || modelData.artworkUrl.length === 0
                                         text: modelData.missing ? "!" : "♪"
-                                        color: modelData.missing ? "#FBBF24" : "#6B7280"
+                                        color: modelData.missing ? root.theme.warningText : root.theme.textMuted
                                         font.pixelSize: 16
+                                        Accessible.ignored: true
                                     }
                                 }
 
@@ -709,7 +723,7 @@ Item {
                                     Label {
                                         Layout.fillWidth: true
                                         text: modelData.title
-                                        color: modelData.missing ? "#FBBF24" : (rowContainer.isCurrent ? "#93C5FD" : "#F9FAFB")
+                                        color: modelData.missing ? root.theme.warningText : (rowContainer.isCurrent ? root.theme.textAccent : root.theme.textPrimary)
                                         font.pixelSize: 13
                                         font.weight: Font.Medium
                                         elide: Text.ElideRight
@@ -720,7 +734,7 @@ Item {
                                         text: modelData.missing
                                               ? qsTr("Missing: %1 (auto-relinks when moved into a watched folder)").arg(modelData.relativePath)
                                               : qsTr("%1 • %2").arg(modelData.artist).arg(modelData.album)
-                                        color: "#9CA3AF"
+                                        color: root.theme.textSecondary
                                         font.pixelSize: 11
                                         elide: Text.ElideRight
                                     }
@@ -729,7 +743,7 @@ Item {
                                 Label {
                                     visible: !root.isCompact
                                     text: root.formatTimeFn(modelData.durationSecs)
-                                    color: "#9CA3AF"
+                                    color: root.theme.textSecondary
                                     font.pixelSize: 12
                                     font.family: "monospace"
                                 }
@@ -741,6 +755,8 @@ Item {
                                     implicitHeight: 28
                                     ToolTip.visible: hovered
                                     ToolTip.text: qsTr("Move up")
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: qsTr("Move %1 up").arg(modelData.title)
                                     onClicked: {
                                         player.reorderPlaylistTrack(root.selectedPlaylistId, rowContainer.index, rowContainer.index - 1)
                                         root.refreshSelectedTracks()
@@ -754,6 +770,8 @@ Item {
                                     implicitHeight: 28
                                     ToolTip.visible: hovered
                                     ToolTip.text: qsTr("Move down")
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: qsTr("Move %1 down").arg(modelData.title)
                                     onClicked: {
                                         player.reorderPlaylistTrack(root.selectedPlaylistId, rowContainer.index, rowContainer.index + 1)
                                         root.refreshSelectedTracks()
@@ -766,6 +784,8 @@ Item {
                                     implicitHeight: 28
                                     ToolTip.visible: hovered
                                     ToolTip.text: qsTr("Play Next")
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: qsTr("Play %1 next").arg(modelData.title)
                                     onClicked: player.playNext(modelData.id)
                                 }
 
@@ -775,6 +795,8 @@ Item {
                                     implicitHeight: 28
                                     ToolTip.visible: hovered
                                     ToolTip.text: qsTr("Add to Up Next Queue")
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: qsTr("Add %1 to queue").arg(modelData.title)
                                     onClicked: player.addToQueue(modelData.id)
                                 }
 
@@ -784,6 +806,8 @@ Item {
                                     implicitHeight: 28
                                     ToolTip.visible: hovered
                                     ToolTip.text: qsTr("Remove from playlist")
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: qsTr("Remove %1 from playlist").arg(modelData.title)
                                     onClicked: {
                                         player.removeTrackFromPlaylist(root.selectedPlaylistId, rowContainer.index)
                                         root.refreshSelectedTracks()
@@ -802,8 +826,8 @@ Item {
                         width: playlistTracksList.width
                         height: 44
                         radius: 8
-                        color: "#1E3A8A"
-                        border.color: "#60A5FA"
+                        color: root.theme.accent
+                        border.color: root.theme.accentBright
                         border.width: 1
                         opacity: 0.9
                         z: 100
@@ -820,7 +844,7 @@ Item {
                             anchors.right: parent.right
                             anchors.rightMargin: 16
                             text: "⋮⋮  " + dragProxy.labelText
-                            color: "#F9FAFB"
+                            color: root.theme.textOnAccent
                             font.pixelSize: 13
                             font.weight: Font.DemiBold
                             elide: Text.ElideRight

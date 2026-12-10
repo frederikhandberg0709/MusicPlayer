@@ -7,16 +7,20 @@
 pub mod audio;
 pub mod eq;
 pub mod library;
+pub mod media_controls;
 pub mod playlist;
 pub mod queue;
 pub mod search;
+pub mod theme;
 pub mod track;
 
 pub use audio::{
-    db_to_linear, profile_frequency_response_db, AudioDecoder, AudioEngine, AudioError,
-    BiquadCoeffs, DecodedPacket, HeadlessSinkHandle, OutputSpec, PlaybackSnapshot, PlaybackState,
-    SharedEqAtomics, StreamingResampler, TenBandEqProcessor, TrackAudioInfo, EQ_BAND_COUNT,
-    MAX_DSP_CHANNELS, MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED,
+    db_to_linear, extract_waveform_peaks, extract_waveform_peaks_from_decoder,
+    profile_frequency_response_db, AudioDecoder, AudioEngine, AudioError, BiquadCoeffs,
+    DecodedPacket, HeadlessSinkHandle, OutputSpec, PlaybackSnapshot, PlaybackState,
+    SharedEqAtomics, StreamingResampler, TenBandEqProcessor, TrackAudioInfo, WaveformPeaks,
+    DEFAULT_WAVEFORM_BINS, EQ_BAND_COUNT, MAX_DSP_CHANNELS, MAX_PLAYBACK_SPEED,
+    MAX_WAVEFORM_BINS, MIN_PLAYBACK_SPEED,
 };
 pub use eq::{
     EqBand, EqProfile, EqProfileBank, EqProfileError, EQ_MAX_GAIN_DB, EQ_MIN_GAIN_DB,
@@ -27,7 +31,12 @@ pub use library::{
     IndexedTrack, LibraryError, LibraryService, LibrarySnapshot, LibraryStore, ScanStats,
     StoragePaths,
 };
+pub use media_controls::{
+    MediaCapabilities, MediaControlEvent, MediaControlsBackend, MediaMetadata, MediaPlaybackState,
+    MediaPlaybackStatus, MediaSessionCoordinator, NoopMediaControlsBackend,
+};
 pub use playlist::{Playlist, PlaylistTrackRef};
 pub use queue::{PlaybackQueue, RepeatMode, ShuffleMode};
 pub use search::{IndexedSearchResults, SearchFilter, SearchIndex, SearchResults, search_library};
+pub use theme::ThemeMode;
 pub use track::{AudioFormat, Track, TrackFingerprint};

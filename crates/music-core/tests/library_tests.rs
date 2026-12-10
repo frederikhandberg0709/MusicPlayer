@@ -18,7 +18,7 @@ use music_core::library::{
     summarize_artists, AppSettings, LibraryService, LibraryStore, StoragePaths,
     ARTWORK_THUMBNAIL_SIZE,
 };
-use music_core::{AudioFormat, EqProfile, Playlist, RepeatMode, ShuffleMode};
+use music_core::{AudioFormat, EqProfile, Playlist, RepeatMode, ShuffleMode, ThemeMode};
 
 fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -231,6 +231,7 @@ fn multi_folder_incremental_indexing_artwork_dedup_and_storage_round_trip() {
         shuffle_mode: ShuffleMode::Smart,
         repeat_mode: RepeatMode::All,
         custom_eq_profiles: vec![custom_eq],
+        theme_mode: ThemeMode::OledBlack,
     };
     store.save_settings(&settings).expect("save settings");
     drop(store);

@@ -13,6 +13,7 @@ use crate::library::metadata::ArtworkCache;
 use crate::library::LibraryError;
 use crate::playlist::Playlist;
 use crate::queue::{RepeatMode, ShuffleMode};
+use crate::theme::ThemeMode;
 use crate::track::{AudioFormat, Track};
 
 /// Filesystem locations for SQLite library database, JSON state, and cached artwork.
@@ -66,6 +67,7 @@ pub struct AppSettings {
     pub shuffle_mode: ShuffleMode,
     pub repeat_mode: RepeatMode,
     pub custom_eq_profiles: Vec<EqProfile>,
+    pub theme_mode: ThemeMode,
 }
 
 impl Default for AppSettings {
@@ -79,6 +81,7 @@ impl Default for AppSettings {
             shuffle_mode: ShuffleMode::Off,
             repeat_mode: RepeatMode::Off,
             custom_eq_profiles: Vec::new(),
+            theme_mode: ThemeMode::Dark,
         }
     }
 }

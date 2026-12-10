@@ -6,6 +6,7 @@ Item {
     id: root
 
     required property var player
+    required property var theme
     required property bool isCompact
 
     property var profilesModel: []
@@ -49,6 +50,15 @@ Item {
         }
     }
 
+    Connections {
+        target: root.theme
+        function onModeChanged() {
+            if (responseCanvas) {
+                responseCanvas.requestPaint()
+            }
+        }
+    }
+
     Component.onCompleted: refreshEq()
 
     // Save As Custom Profile Dialog
@@ -80,7 +90,7 @@ Item {
             Label {
                 Layout.fillWidth: true
                 text: qsTr("Save the current preamp and 10-band gains as a persistent custom profile. Built-in presets are never modified.")
-                color: "#9CA3AF"
+                color: root.theme.textSecondary
                 font.pixelSize: 12
                 wrapMode: Text.Wrap
             }
@@ -142,7 +152,7 @@ Item {
         Label {
             width: parent.width
             text: qsTr("Delete custom EQ profile \"%1\"?").arg(player.activeEqPreset)
-            color: "#D1D5DB"
+            color: root.theme.textPrimary
             wrapMode: Text.Wrap
         }
     }
@@ -165,8 +175,8 @@ Item {
                 Layout.fillWidth: true
                 implicitHeight: topBarFlow.implicitHeight + 24
                 radius: 10
-                color: "#171920"
-                border.color: "#262A36"
+                color: root.theme.bgSurface
+                border.color: root.theme.borderSubtle
                 border.width: 1
 
                 Flow {
@@ -182,6 +192,8 @@ Item {
                             id: eqActiveSwitch
                             checked: !player.eqBypassed
                             text: player.eqBypassed ? qsTr("EQ Bypassed") : qsTr("10-Band EQ Active")
+                            Accessible.role: Accessible.CheckBox
+                            Accessible.name: qsTr("Enable 10-band equalizer")
                             onToggled: player.setEqBypass(!checked)
                         }
                     }
@@ -189,8 +201,8 @@ Item {
                     // Live clipping protection readout
                     Rectangle {
                         radius: 14
-                        color: player.eqLimiterReductionDb < -0.1 ? "#3F2B14" : "#1E222E"
-                        border.color: player.eqLimiterReductionDb < -0.1 ? "#D97706" : "#2D3344"
+                        color: player.eqLimiterReductionDb < -0.1 ? root.theme.warningBg : root.theme.bgElevated
+                        border.color: player.eqLimiterReductionDb < -0.1 ? root.theme.warningBorder : root.theme.borderSubtle
                         implicitWidth: limLbl.implicitWidth + 18
                         implicitHeight: 30
 
@@ -200,7 +212,7 @@ Item {
                             text: player.eqLimiterReductionDb < -0.1
                                   ? qsTr("Clipping Protection: %1 dB").arg(player.eqLimiterReductionDb.toFixed(1))
                                   : qsTr("Clipping Protection: Ready")
-                            color: player.eqLimiterReductionDb < -0.1 ? "#FBBF24" : "#9CA3AF"
+                            color: player.eqLimiterReductionDb < -0.1 ? root.theme.warningText : root.theme.textSecondary
                             font.pixelSize: 11
                             font.weight: Font.Medium
                         }
@@ -236,8 +248,8 @@ Item {
                 Layout.fillWidth: true
                 implicitHeight: presetsCol.implicitHeight + 24
                 radius: 10
-                color: "#171920"
-                border.color: "#262A36"
+                color: root.theme.bgSurface
+                border.color: root.theme.borderSubtle
                 border.width: 1
 
                 ColumnLayout {
@@ -252,7 +264,7 @@ Item {
 
                         Label {
                             text: qsTr("Presets & Custom Profiles")
-                            color: "#F3F4F6"
+                            color: root.theme.textPrimary
                             font.pixelSize: 13
                             font.weight: Font.DemiBold
                         }
@@ -260,7 +272,7 @@ Item {
                         Label {
                             visible: player.eqModified && player.eqActiveBuiltIn
                             text: qsTr("• Unsaved tweak (built-in preset stays intact)")
-                            color: "#60A5FA"
+                            color: root.theme.accentBright
                             font.pixelSize: 12
                             elide: Text.ElideRight
                             Layout.fillWidth: true
@@ -280,6 +292,10 @@ Item {
                                       ? modelData.name
                                       : qsTr("%1 ★").arg(modelData.name)
                                 highlighted: isActive
+                                Accessible.role: Accessible.Button
+                                Accessible.name: qsTr("%1 equalizer preset%2")
+                                    .arg(modelData.name)
+                                    .arg(isActive ? qsTr(", active") : "")
                                 onClicked: player.selectEqPreset(modelData.name)
                             }
                         }
@@ -292,8 +308,8 @@ Item {
                 Layout.fillWidth: true
                 Layout.preferredHeight: root.isCompact ? 130 : 165
                 radius: 10
-                color: "#15171E"
-                border.color: "#262A36"
+                color: root.theme.bgSurfaceAlt
+                border.color: root.theme.borderSubtle
                 border.width: 1
 
                 Canvas {
@@ -301,6 +317,9 @@ Item {
                     anchors.fill: parent
                     anchors.margins: 10
                     opacity: player.eqBypassed ? 0.38 : 1.0
+
+                    Accessible.role: Accessible.Graphic
+                    Accessible.name: qsTr("Equalizer frequency response curve")
 
                     onWidthChanged: requestPaint()
                     onHeightChanged: requestPaint()
@@ -334,14 +353,14 @@ Item {
                         for (var i = 0; i < dbTicks.length; i++) {
                             var tick = dbTicks[i]
                             var y = dbToY(tick)
-                            ctx.strokeStyle = tick === 0 ? "#3B4256" : "#222634"
+                            ctx.strokeStyle = tick === 0 ? root.theme.eqGridZero : root.theme.eqGridMinor
                             ctx.lineWidth = tick === 0 ? 1.5 : 1.0
                             ctx.beginPath()
                             ctx.moveTo(padLeft, y)
                             ctx.lineTo(w - padRight, y)
                             ctx.stroke()
 
-                            ctx.fillStyle = "#6B7280"
+                            ctx.fillStyle = root.theme.textMuted
                             ctx.fillText((tick > 0 ? "+" : "") + tick, padLeft - 6, y)
                         }
 
@@ -353,14 +372,14 @@ Item {
                         ctx.textBaseline = "top"
                         for (var b = 0; b < freqs.length; b++) {
                             var fx = padLeft + plotW * ((Math.log(freqs[b]) - minLog) / (maxLog - minLog))
-                            ctx.strokeStyle = "#1E222E"
+                            ctx.strokeStyle = root.theme.eqGridMinor
                             ctx.lineWidth = 1.0
                             ctx.beginPath()
                             ctx.moveTo(fx, padTop)
                             ctx.lineTo(fx, h - padBottom)
                             ctx.stroke()
 
-                            ctx.fillStyle = "#6B7280"
+                            ctx.fillStyle = root.theme.textMuted
                             ctx.fillText(root.bandLabels[b], fx, h - padBottom + 4)
                         }
 
@@ -380,8 +399,8 @@ Item {
                             ctx.lineTo(padLeft + plotW, zeroY)
                             ctx.closePath()
                             ctx.fillStyle = player.eqBypassed
-                                ? "rgba(156, 163, 175, 0.14)"
-                                : "rgba(59, 130, 246, 0.18)"
+                                ? root.theme.eqFillBypassed
+                                : root.theme.eqFillActive
                             ctx.fill()
 
                             // Curve stroke
@@ -394,7 +413,7 @@ Item {
                                 else
                                     ctx.lineTo(px, py)
                             }
-                            ctx.strokeStyle = player.eqBypassed ? "#9CA3AF" : "#60A5FA"
+                            ctx.strokeStyle = player.eqBypassed ? root.theme.textSecondary : root.theme.accentBright
                             ctx.lineWidth = 2.2
                             ctx.stroke()
                         }
@@ -407,7 +426,7 @@ Item {
                             var by = dbToY(gains[p] + preamp)
                             ctx.beginPath()
                             ctx.arc(bx, by, 3.5, 0, Math.PI * 2)
-                            ctx.fillStyle = player.eqBypassed ? "#9CA3AF" : "#93C5FD"
+                            ctx.fillStyle = player.eqBypassed ? root.theme.textSecondary : root.theme.textAccent
                             ctx.fill()
                         }
                     }
@@ -419,8 +438,8 @@ Item {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 276
                 radius: 10
-                color: "#171920"
-                border.color: "#262A36"
+                color: root.theme.bgSurface
+                border.color: root.theme.borderSubtle
                 border.width: 1
 
                 Flickable {
@@ -447,7 +466,7 @@ Item {
                             Label {
                                 Layout.alignment: Qt.AlignHCenter
                                 text: qsTr("Preamp")
-                                color: "#93C5FD"
+                                color: root.theme.textAccent
                                 font.pixelSize: 11
                                 font.weight: Font.DemiBold
                             }
@@ -460,6 +479,8 @@ Item {
                                 font.family: "monospace"
                                 ToolTip.visible: hovered
                                 ToolTip.text: qsTr("Click to reset preamp to 0.0 dB")
+                                Accessible.role: Accessible.Button
+                                Accessible.name: qsTr("Reset preamp gain to 0 dB")
                                 onClicked: player.setEqPreamp(0.0)
                             }
 
@@ -473,6 +494,8 @@ Item {
                                 stepSize: 0.5
                                 opacity: player.eqBypassed ? 0.5 : 1.0
                                 value: root.eqState.preampDb || 0.0
+                                Accessible.role: Accessible.Slider
+                                Accessible.name: qsTr("Preamp gain, %1 decibels").arg(root.formatDb(value))
 
                                 Connections {
                                     target: root
@@ -489,7 +512,7 @@ Item {
                             Label {
                                 Layout.alignment: Qt.AlignHCenter
                                 text: qsTr("Gain")
-                                color: "#9CA3AF"
+                                color: root.theme.textSecondary
                                 font.pixelSize: 11
                             }
                         }
@@ -502,7 +525,7 @@ Item {
                             Layout.bottomMargin: 8
                             Layout.leftMargin: 4
                             Layout.rightMargin: 4
-                            color: "#262A36"
+                            color: root.theme.borderSubtle
                         }
 
                         // 10 Parametric/Graphic EQ Bands
@@ -535,6 +558,8 @@ Item {
                                     font.family: "monospace"
                                     ToolTip.visible: hovered
                                     ToolTip.text: qsTr("Click to reset %1 Hz to 0.0 dB").arg(root.bandLabels[bandCol.index])
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: qsTr("Reset %1 Hz band to 0 dB").arg(root.bandLabels[bandCol.index])
                                     onClicked: player.setEqBandGain(bandCol.index, 0.0)
                                 }
 
@@ -548,6 +573,8 @@ Item {
                                     stepSize: 0.5
                                     opacity: player.eqBypassed ? 0.5 : 1.0
                                     value: bandCol.currentGain
+                                    Accessible.role: Accessible.Slider
+                                    Accessible.name: qsTr("%1 Hz band, %2 decibels").arg(root.bandLabels[bandCol.index]).arg(root.formatDb(value))
 
                                     Connections {
                                         target: root
@@ -564,7 +591,7 @@ Item {
                                 Label {
                                     Layout.alignment: Qt.AlignHCenter
                                     text: root.bandLabels[bandCol.index]
-                                    color: "#D1D5DB"
+                                    color: root.theme.textPrimary
                                     font.pixelSize: 11
                                     font.weight: Font.Medium
                                 }
@@ -577,7 +604,7 @@ Item {
             Label {
                 Layout.fillWidth: true
                 text: qsTr("Tip: Drag sliders while music is playing for smooth, click-free real-time EQ updates. Click any band dB readout to reset it to 0.0 dB.")
-                color: "#6B7280"
+                color: root.theme.textMuted
                 font.pixelSize: 12
                 wrapMode: Text.Wrap
             }

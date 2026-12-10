@@ -6,21 +6,39 @@ import Music.Player
 
 ApplicationWindow {
     id: window
-    width: 1120
-    height: 740
+    width: 1180
+    height: 760
     minimumWidth: 360
     minimumHeight: 560
     visible: true
     title: player.hasTrack ? qsTr("%1 — MusicPlayer").arg(player.currentTitle) : qsTr("MusicPlayer")
-    color: "#111216"
+    color: theme.bgWindow
 
-    readonly property bool isCompact: width < 700
+    palette.window: theme.bgWindow
+    palette.windowText: theme.textPrimary
+    palette.base: theme.controlBase
+    palette.alternateBase: theme.bgRowAlt
+    palette.text: theme.textPrimary
+    palette.button: theme.controlButton
+    palette.buttonText: theme.textPrimary
+    palette.highlight: theme.accent
+    palette.highlightedText: theme.textOnAccent
+    palette.placeholderText: theme.textMuted
+    palette.mid: theme.borderSubtle
+
+    ThemePalette {
+        id: theme
+        mode: player.themeMode
+    }
+
+    readonly property bool isCompact: width < 720
     property int activeTab: 0
     property int librarySubTab: 0 // 0 = Songs, 1 = Albums, 2 = Artists
     property string selectedArtistFilter: ""
     property string selectedAlbumFilter: ""
     property bool showFoldersPanel: false
     property bool showQueuePanel: false
+    property bool showFullScreenPlayer: false
     property real lastNonZeroVolume: 1.0
 
     property var songsModel: []
@@ -29,6 +47,7 @@ ApplicationWindow {
     property var foldersModel: []
     property var playlistsModel: []
     property var queueState: ({ current: null, upNext: [], upcoming: [] })
+    property var waveformPeaks: []
 
     property string pendingExportPlaylistId: ""
     property string pendingAddTrackId: ""
@@ -36,11 +55,18 @@ ApplicationWindow {
 
     readonly property var speedOptions: [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
     readonly property var navItems: [
-        { label: qsTr("Library") },
-        { label: qsTr("Playlists") },
-        { label: qsTr("Search") },
-        { label: qsTr("Equalizer") }
+        { label: qsTr("Library"), shortLabel: qsTr("Library"), icon: "♫" },
+        { label: qsTr("Playlists"), shortLabel: qsTr("Playlists"), icon: "☰" },
+        { label: qsTr("Search"), shortLabel: qsTr("Search"), icon: "⌕" },
+        { label: qsTr("Equalizer"), shortLabel: qsTr("EQ"), icon: "≡" }
     ]
+    readonly property var themeOptions: [
+        { key: "dark", label: qsTr("Dark") },
+        { key: "light", label: qsTr("Light") },
+        { key: "oled-black", label: qsTr("OLED") }
+    ]
+
+    readonly property bool textInputFocused: window.activeFocusItem instanceof TextInput
 
     function formatTime(totalSeconds) {
         if (!isFinite(totalSeconds) || totalSeconds < 0)
@@ -81,6 +107,15 @@ ApplicationWindow {
             }
         }
         player.applyPlaybackSpeed(speedOptions[0])
+    }
+
+    function toggleMute() {
+        if (player.volume > 0.001) {
+            window.lastNonZeroVolume = player.volume
+            player.applyVolume(0.0)
+        } else {
+            player.applyVolume(window.lastNonZeroVolume > 0.05 ? window.lastNonZeroVolume : 1.0)
+        }
     }
 
     function refreshLibraryModels() {
@@ -124,12 +159,12 @@ ApplicationWindow {
         }
     }
 
-    function playFilteredSongsAt(idx) {
-        var ids = []
-        for (var i = 0; i < songsModel.length; i++) {
-            ids.push(songsModel[i].id)
+    function refreshWaveformPeaks() {
+        try {
+            waveformPeaks = JSON.parse(player.waveformPeaksJson())
+        } catch (err) {
+            waveformPeaks = []
         }
-        player.playTrackList(JSON.stringify(ids), idx)
     }
 
     function openAddTrackToPlaylistDialog(trackId, trackTitle) {
@@ -150,11 +185,18 @@ ApplicationWindow {
         onLibraryRevisionChanged: window.refreshLibraryModels()
         onPlaylistsRevisionChanged: window.refreshPlaylistsModel()
         onQueueRevisionChanged: window.refreshQueueState()
+        onWaveformRevisionChanged: window.refreshWaveformPeaks()
+        onRaiseWindowRequested: {
+            window.show()
+            window.raise()
+            window.requestActivate()
+        }
     }
 
     Component.onCompleted: {
         volumeSlider.value = player.volume
         refreshLibraryModels()
+        refreshWaveformPeaks()
         var arg = player.initialFileArg()
         if (arg && arg.length > 0) {
             player.openFile(arg)
@@ -169,10 +211,10 @@ ApplicationWindow {
         onTriggered: player.syncState()
     }
 
-    // Lightweight poll for off-thread background scans and live directory watcher updates.
+    // Lightweight poll for off-thread scans, watcher updates, waveforms, and OS media keys when paused.
     Timer {
-        id: librarySyncTimer
-        interval: 400
+        id: idleSyncTimer
+        interval: 160
         running: !player.playing
         repeat: true
         onTriggered: player.syncState()
@@ -233,6 +275,11 @@ ApplicationWindow {
         }
     }
 
+    ShortcutsDialog {
+        id: shortcutsDialog
+        theme: theme
+    }
+
     // Reusable picker dialog to add any Library or Search song to a virtual playlist
     Dialog {
         id: addToPlaylistDialog
@@ -254,7 +301,7 @@ ApplicationWindow {
             Label {
                 Layout.fillWidth: true
                 text: qsTr("Track: %1").arg(window.pendingAddTrackTitle)
-                color: "#93C5FD"
+                color: theme.textAccent
                 font.pixelSize: 12
                 elide: Text.ElideRight
             }
@@ -267,6 +314,8 @@ ApplicationWindow {
                     id: quickNewPlaylistField
                     Layout.fillWidth: true
                     placeholderText: qsTr("Or create new playlist...")
+                    Accessible.role: Accessible.EditableText
+                    Accessible.name: qsTr("New playlist name")
                 }
 
                 Button {
@@ -305,27 +354,152 @@ ApplicationWindow {
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Desktop Keyboard Shortcuts & Hardware Media Keys Fallback
+    // -------------------------------------------------------------------------
     Shortcut {
         sequence: "Space"
-        enabled: !(window.activeFocusItem instanceof TextInput)
+        enabled: !window.textInputFocused
         onActivated: {
-            if (player.hasTrack) {
-                player.togglePlayback()
-            }
+            if (player.hasTrack) player.togglePlayback()
         }
     }
-
     Shortcut {
         sequences: [StandardKey.Open]
         onActivated: fileDialog.open()
     }
-
+    Shortcut {
+        sequence: "Ctrl+Shift+O"
+        onActivated: folderDialog.open()
+    }
     Shortcut {
         sequences: [StandardKey.Find]
         onActivated: {
+            window.showFullScreenPlayer = false
             window.activeTab = 2
             searchView.focusInput()
         }
+    }
+    Shortcut {
+        sequence: "Right"
+        enabled: !window.textInputFocused && player.hasTrack
+        onActivated: player.seekRelative(5.0)
+    }
+    Shortcut {
+        sequence: "Left"
+        enabled: !window.textInputFocused && player.hasTrack
+        onActivated: player.seekRelative(-5.0)
+    }
+    Shortcut {
+        sequence: "Shift+Right"
+        enabled: !window.textInputFocused && player.hasTrack
+        onActivated: player.seekRelative(15.0)
+    }
+    Shortcut {
+        sequence: "Shift+Left"
+        enabled: !window.textInputFocused && player.hasTrack
+        onActivated: player.seekRelative(-15.0)
+    }
+    Shortcut {
+        sequence: "Ctrl+Right"
+        onActivated: player.nextTrack()
+    }
+    Shortcut {
+        sequence: "Ctrl+Left"
+        onActivated: player.previousTrack()
+    }
+    Shortcut {
+        sequence: "Ctrl+Up"
+        onActivated: player.adjustVolume(0.05)
+    }
+    Shortcut {
+        sequence: "Ctrl+Down"
+        onActivated: player.adjustVolume(-0.05)
+    }
+    Shortcut {
+        sequence: "M"
+        enabled: !window.textInputFocused
+        onActivated: window.toggleMute()
+    }
+    Shortcut {
+        sequence: "S"
+        enabled: !window.textInputFocused
+        onActivated: player.cycleShuffleMode()
+    }
+    Shortcut {
+        sequence: "R"
+        enabled: !window.textInputFocused
+        onActivated: player.cycleRepeatMode()
+    }
+    Shortcut {
+        sequence: "Q"
+        enabled: !window.textInputFocused
+        onActivated: {
+            window.showQueuePanel = !window.showQueuePanel
+            if (window.showQueuePanel) window.refreshQueueState()
+        }
+    }
+    Shortcut {
+        sequence: "Ctrl+1"
+        onActivated: { window.showFullScreenPlayer = false; window.activeTab = 0 }
+    }
+    Shortcut {
+        sequence: "Ctrl+2"
+        onActivated: { window.showFullScreenPlayer = false; window.activeTab = 1 }
+    }
+    Shortcut {
+        sequence: "Ctrl+3"
+        onActivated: { window.showFullScreenPlayer = false; window.activeTab = 2; searchView.focusInput() }
+    }
+    Shortcut {
+        sequence: "Ctrl+4"
+        onActivated: { window.showFullScreenPlayer = false; window.activeTab = 3 }
+    }
+    Shortcut {
+        sequence: "Ctrl+Shift+T"
+        onActivated: player.cycleThemeMode()
+    }
+    Shortcut {
+        sequence: "?"
+        enabled: !window.textInputFocused
+        onActivated: shortcutsDialog.open()
+    }
+    Shortcut {
+        sequence: "Escape"
+        onActivated: {
+            if (window.showFullScreenPlayer) {
+                window.showFullScreenPlayer = false
+            } else if (window.showQueuePanel) {
+                window.showQueuePanel = false
+            } else if (window.showFoldersPanel) {
+                window.showFoldersPanel = false
+            }
+        }
+    }
+    // Hardware Media Key Qt Fallbacks (in addition to native OS MediaControls)
+    Shortcut {
+        sequence: Qt.Key_MediaPlay
+        onActivated: player.play()
+    }
+    Shortcut {
+        sequence: Qt.Key_MediaPause
+        onActivated: player.pause()
+    }
+    Shortcut {
+        sequence: Qt.Key_MediaTogglePlayPause
+        onActivated: player.togglePlayback()
+    }
+    Shortcut {
+        sequence: Qt.Key_MediaNext
+        onActivated: player.nextTrack()
+    }
+    Shortcut {
+        sequence: Qt.Key_MediaPrevious
+        onActivated: player.previousTrack()
+    }
+    Shortcut {
+        sequence: Qt.Key_MediaStop
+        onActivated: player.stop()
     }
 
     DropArea {
@@ -347,12 +521,23 @@ ApplicationWindow {
             Layout.fillHeight: true
             spacing: 0
 
-            // Desktop sidebar
+            // Desktop persistent multi-pane sidebar
             Rectangle {
                 visible: !window.isCompact
-                Layout.preferredWidth: 224
+                Layout.preferredWidth: 232
                 Layout.fillHeight: true
-                color: "#171920"
+                color: theme.bgSidebar
+
+                Accessible.role: Accessible.Pane
+                Accessible.name: qsTr("Navigation sidebar")
+
+                Rectangle {
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    anchors.right: parent.right
+                    width: 1
+                    color: theme.borderSubtle
+                }
 
                 ColumnLayout {
                     anchors.fill: parent
@@ -361,22 +546,26 @@ ApplicationWindow {
 
                     Label {
                         text: qsTr("MusicPlayer")
-                        color: "#F3F4F6"
-                        font.pixelSize: 18
-                        font.weight: Font.DemiBold
-                        Layout.bottomMargin: 6
+                        color: theme.textPrimary
+                        font.pixelSize: 19
+                        font.weight: Font.Bold
+                        Layout.bottomMargin: 4
                     }
 
                     Button {
                         Layout.fillWidth: true
                         text: qsTr("Add Music Folder...")
                         highlighted: true
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("Add music folder to library")
                         onClicked: folderDialog.open()
                     }
 
                     Button {
                         Layout.fillWidth: true
                         text: qsTr("Open Audio File...")
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("Open single local audio file")
                         onClicked: fileDialog.open()
                     }
 
@@ -388,25 +577,75 @@ ApplicationWindow {
                             required property int index
                             required property var modelData
                             Layout.fillWidth: true
-                            text: modelData.label
+                            text: modelData.icon + "  " + modelData.label
                             highlighted: window.activeTab === index
+                            Accessible.role: Accessible.PageTab
+                            Accessible.name: modelData.label
+                            Accessible.checked: window.activeTab === index
                             onClicked: window.activeTab = index
                         }
                     }
 
                     Item { Layout.fillHeight: true }
 
+                    // Theme switcher (Dark / Light / OLED Black)
+                    Label {
+                        text: qsTr("Theme")
+                        color: theme.textMuted
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+
+                        Repeater {
+                            model: window.themeOptions
+                            delegate: Button {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                implicitHeight: 30
+                                text: modelData.label
+                                font.pixelSize: 11
+                                highlighted: player.themeMode === modelData.key
+                                Accessible.role: Accessible.Button
+                                Accessible.name: qsTr("Switch to %1 theme").arg(modelData.label)
+                                Accessible.checked: player.themeMode === modelData.key
+                                onClicked: player.applyThemeMode(modelData.key)
+                            }
+                        }
+                    }
+
+                    Button {
+                        Layout.fillWidth: true
+                        implicitHeight: 30
+                        text: qsTr("Keyboard Shortcuts (?)")
+                        font.pixelSize: 11
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("Show keyboard shortcuts and gestures")
+                        onClicked: shortcutsDialog.open()
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        height: 1
+                        color: theme.borderSubtle
+                        Layout.topMargin: 4
+                        Layout.bottomMargin: 4
+                    }
+
                     Label {
                         text: player.libraryScanning
                               ? qsTr("Scanning library...")
                               : qsTr("%1 songs • %2 albums").arg(player.libraryTrackCount).arg(player.libraryAlbumCount)
-                        color: player.libraryScanning ? "#60A5FA" : "#9CA3AF"
+                        color: player.libraryScanning ? theme.accentBright : theme.textSecondary
                         font.pixelSize: 12
                     }
 
                     Label {
                         text: qsTr("Engine: %1").arg(player.playbackState)
-                        color: "#9CA3AF"
+                        color: theme.textSecondary
                         font.pixelSize: 12
                     }
 
@@ -416,7 +655,7 @@ ApplicationWindow {
                               : (player.eqModified
                                  ? qsTr("EQ: %1*").arg(player.activeEqPreset)
                                  : qsTr("EQ: %1").arg(player.activeEqPreset))
-                        color: player.eqBypassed ? "#6B7280" : "#9CA3AF"
+                        color: player.eqBypassed ? theme.textMuted : theme.textSecondary
                         font.pixelSize: 12
                     }
                 }
@@ -426,17 +665,17 @@ ApplicationWindow {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                color: "#111216"
+                color: theme.bgWindow
 
                 ColumnLayout {
                     anchors.fill: parent
-                    anchors.margins: window.isCompact ? 14 : 24
-                    spacing: 14
+                    anchors.margins: window.isCompact ? 12 : 22
+                    spacing: 12
 
                     // Header row
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: 10
+                        spacing: 8
 
                         ColumnLayout {
                             Layout.fillWidth: true
@@ -444,9 +683,10 @@ ApplicationWindow {
 
                             Label {
                                 text: window.navItems[window.activeTab].label
-                                color: "#F9FAFB"
-                                font.pixelSize: 24
+                                color: theme.textPrimary
+                                font.pixelSize: window.isCompact ? 20 : 24
                                 font.weight: Font.DemiBold
+                                Accessible.role: Accessible.Heading
                             }
 
                             Label {
@@ -457,7 +697,7 @@ ApplicationWindow {
                                             .arg(player.libraryTrackCount)
                                             .arg(player.libraryAlbumCount)
                                             .arg(player.libraryArtistCount)
-                                color: player.libraryScanning ? "#60A5FA" : "#9CA3AF"
+                                color: player.libraryScanning ? theme.accentBright : theme.textSecondary
                                 font.pixelSize: 12
                             }
                         }
@@ -467,6 +707,8 @@ ApplicationWindow {
                             text: qsTr("Folders (%1)").arg(window.foldersModel.length)
                             checked: window.showFoldersPanel
                             checkable: true
+                            Accessible.role: Accessible.Button
+                            Accessible.name: qsTr("Toggle watched folders panel, %1 folders").arg(window.foldersModel.length)
                             onClicked: window.showFoldersPanel = !window.showFoldersPanel
                         }
 
@@ -474,12 +716,40 @@ ApplicationWindow {
                             visible: window.isCompact && window.activeTab === 0
                             text: qsTr("+ Folder")
                             highlighted: true
+                            Accessible.role: Accessible.Button
+                            Accessible.name: qsTr("Add music folder")
                             onClicked: folderDialog.open()
+                        }
+
+                        ToolButton {
+                            visible: window.isCompact
+                            text: theme.isLight ? "☀" : (theme.isOled ? "●" : "☾")
+                            implicitWidth: 40
+                            implicitHeight: 40
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("Theme: %1").arg(player.themeDisplayName)
+                            Accessible.role: Accessible.Button
+                            Accessible.name: qsTr("Cycle theme, currently %1").arg(player.themeDisplayName)
+                            onClicked: player.cycleThemeMode()
+                        }
+
+                        ToolButton {
+                            visible: window.isCompact
+                            text: player.queueCount > 0 ? qsTr("Q(%1)").arg(player.queueCount) : qsTr("Q")
+                            implicitHeight: 40
+                            Accessible.role: Accessible.Button
+                            Accessible.name: qsTr("Open playback queue")
+                            onClicked: {
+                                window.showQueuePanel = !window.showQueuePanel
+                                if (window.showQueuePanel) window.refreshQueueState()
+                            }
                         }
 
                         Button {
                             visible: window.isCompact
                             text: qsTr("Open")
+                            Accessible.role: Accessible.Button
+                            Accessible.name: qsTr("Open audio file")
                             onClicked: fileDialog.open()
                         }
                     }
@@ -490,9 +760,12 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         implicitHeight: errorRow.implicitHeight + 20
                         radius: 8
-                        color: "#3B1820"
-                        border.color: "#7F1D1D"
+                        color: theme.errorBg
+                        border.color: theme.errorBorder
                         border.width: 1
+
+                        Accessible.role: Accessible.AlertMessage
+                        Accessible.name: player.errorMessage
 
                         RowLayout {
                             id: errorRow
@@ -503,12 +776,14 @@ ApplicationWindow {
                             Label {
                                 Layout.fillWidth: true
                                 text: player.errorMessage
-                                color: "#FECACA"
+                                color: theme.errorText
                                 wrapMode: Text.Wrap
                             }
 
                             Button {
                                 text: qsTr("Dismiss")
+                                Accessible.role: Accessible.Button
+                                Accessible.name: qsTr("Dismiss error message")
                                 onClicked: player.clearError()
                             }
                         }
@@ -520,8 +795,8 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         implicitHeight: foldersCol.implicitHeight + 24
                         radius: 10
-                        color: "#171920"
-                        border.color: "#262A36"
+                        color: theme.bgSurface
+                        border.color: theme.borderSubtle
                         border.width: 1
 
                         ColumnLayout {
@@ -536,7 +811,7 @@ ApplicationWindow {
 
                                 Label {
                                     text: qsTr("Watched Music Folders")
-                                    color: "#F3F4F6"
+                                    color: theme.textPrimary
                                     font.pixelSize: 14
                                     font.weight: Font.DemiBold
                                     Layout.fillWidth: true
@@ -558,7 +833,7 @@ ApplicationWindow {
                             Label {
                                 visible: window.foldersModel.length === 0
                                 text: qsTr("No watched folders yet. Add one or more local folders to automatically index and watch for changes.")
-                                color: "#9CA3AF"
+                                color: theme.textSecondary
                                 font.pixelSize: 12
                                 wrapMode: Text.Wrap
                                 Layout.fillWidth: true
@@ -574,13 +849,15 @@ ApplicationWindow {
                                     Label {
                                         Layout.fillWidth: true
                                         text: modelData
-                                        color: "#D1D5DB"
+                                        color: theme.textPrimary
                                         font.pixelSize: 12
                                         elide: Text.ElideMiddle
                                     }
 
                                     Button {
                                         text: qsTr("Remove")
+                                        Accessible.role: Accessible.Button
+                                        Accessible.name: qsTr("Remove watched folder %1").arg(modelData)
                                         onClicked: player.removeMusicFolder(modelData)
                                     }
                                 }
@@ -588,12 +865,12 @@ ApplicationWindow {
                         }
                     }
 
-                    // Library View (Songs / Albums / Artists)
+                    // Library View (Songs dense table / Albums grid / Artists list)
                     ColumnLayout {
                         visible: window.activeTab === 0
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        spacing: 12
+                        spacing: 10
 
                         // Sub-navigation + active drill-down filter chip
                         RowLayout {
@@ -607,6 +884,9 @@ ApplicationWindow {
                                     required property string modelData
                                     text: modelData
                                     highlighted: window.librarySubTab === index
+                                    Accessible.role: Accessible.PageTab
+                                    Accessible.name: qsTr("Library %1 view").arg(modelData)
+                                    Accessible.checked: window.librarySubTab === index
                                     onClicked: window.librarySubTab = index
                                 }
                             }
@@ -616,8 +896,8 @@ ApplicationWindow {
                             Rectangle {
                                 visible: window.selectedArtistFilter.length > 0 || window.selectedAlbumFilter.length > 0
                                 radius: 14
-                                color: "#1E293B"
-                                border.color: "#334155"
+                                color: theme.accentSubtle
+                                border.color: theme.borderAccent
                                 implicitWidth: filterRow.implicitWidth + 16
                                 implicitHeight: filterRow.implicitHeight + 6
 
@@ -630,7 +910,7 @@ ApplicationWindow {
                                         text: window.selectedAlbumFilter.length > 0
                                               ? qsTr("Album: %1").arg(window.selectedAlbumFilter)
                                               : qsTr("Artist: %1").arg(window.selectedArtistFilter)
-                                        color: "#93C5FD"
+                                        color: theme.textAccent
                                         font.pixelSize: 12
                                     }
 
@@ -638,6 +918,8 @@ ApplicationWindow {
                                         text: "×"
                                         implicitWidth: 24
                                         implicitHeight: 24
+                                        Accessible.role: Accessible.Button
+                                        Accessible.name: qsTr("Clear library filter")
                                         onClicked: window.clearLibraryFilters()
                                     }
                                 }
@@ -650,8 +932,8 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             radius: 12
-                            color: "#171920"
-                            border.color: "#262A36"
+                            color: theme.bgSurface
+                            border.color: theme.borderSubtle
                             border.width: 1
 
                             ColumnLayout {
@@ -664,7 +946,7 @@ ApplicationWindow {
                                     text: player.libraryScanning
                                           ? qsTr("Scanning your music library...")
                                           : qsTr("Your local music library is empty")
-                                    color: "#F9FAFB"
+                                    color: theme.textPrimary
                                     font.pixelSize: 18
                                     font.weight: Font.DemiBold
                                     horizontalAlignment: Text.AlignHCenter
@@ -675,7 +957,7 @@ ApplicationWindow {
                                 Label {
                                     Layout.alignment: Qt.AlignHCenter
                                     text: qsTr("Add one or more music folders to recursively scan ID3/Vorbis/MP4 tags, cache album art thumbnails, and watch for new or edited tracks automatically — or drop a single file onto this window.")
-                                    color: "#9CA3AF"
+                                    color: theme.textSecondary
                                     font.pixelSize: 13
                                     horizontalAlignment: Text.AlignHCenter
                                     wrapMode: Text.Wrap
@@ -700,141 +982,19 @@ ApplicationWindow {
                             }
                         }
 
-                        // SONGS LIST VIEW
-                        ListView {
+                        // DENSE TRACK TABLE (desktop) / TOUCH LIST (mobile)
+                        TrackTableView {
                             visible: player.libraryTrackCount > 0 && window.librarySubTab === 0
                             Layout.fillWidth: true
                             Layout.fillHeight: true
-                            clip: true
-                            spacing: 4
-                            model: window.songsModel
-                            ScrollBar.vertical: ScrollBar {}
-
-                        delegate: Rectangle {
-                            required property int index
-                            required property var modelData
-                            width: ListView.view.width
-                            height: 56
-                            radius: 8
-                            readonly property bool isCurrent: player.currentFilePath === modelData.absolutePath
-                            color: isCurrent ? "#1E293B" : (songMouse.containsMouse ? "#1A1D26" : "#15171E")
-                            border.color: isCurrent ? "#3B82F6" : "transparent"
-                            border.width: 1
-
-                            MouseArea {
-                                id: songMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: window.playFilteredSongsAt(index)
+                            player: player
+                            theme: theme
+                            isCompact: window.isCompact
+                            songsModel: window.songsModel
+                            formatTimeFn: window.formatTime
+                            onAddToPlaylistRequested: function(trackId, trackTitle) {
+                                window.openAddTrackToPlaylistDialog(trackId, trackTitle)
                             }
-
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: 10
-                                anchors.rightMargin: 8
-                                spacing: 10
-
-                                // Artwork thumbnail
-                                Rectangle {
-                                    Layout.preferredWidth: 40
-                                    Layout.preferredHeight: 40
-                                    radius: 6
-                                    color: "#222634"
-                                    clip: true
-
-                                    Image {
-                                        anchors.fill: parent
-                                        source: modelData.artworkUrl || ""
-                                        fillMode: Image.PreserveAspectCrop
-                                        asynchronous: true
-                                        cache: true
-                                        visible: status === Image.Ready
-                                    }
-
-                                    Label {
-                                        anchors.centerIn: parent
-                                        visible: !modelData.artworkUrl || modelData.artworkUrl.length === 0
-                                        text: "♪"
-                                        color: "#6B7280"
-                                        font.pixelSize: 18
-                                    }
-                                }
-
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 2
-
-                                    Label {
-                                        Layout.fillWidth: true
-                                        text: modelData.title
-                                        color: isCurrent ? "#93C5FD" : "#F9FAFB"
-                                        font.pixelSize: 14
-                                        font.weight: isCurrent ? Font.DemiBold : Font.Medium
-                                        elide: Text.ElideRight
-                                    }
-
-                                    Label {
-                                        Layout.fillWidth: true
-                                        text: qsTr("%1 • %2").arg(modelData.artist).arg(modelData.album)
-                                        color: "#9CA3AF"
-                                        font.pixelSize: 12
-                                        elide: Text.ElideRight
-                                    }
-                                }
-
-                                Rectangle {
-                                    visible: !window.isCompact
-                                    radius: 4
-                                    color: modelData.lossless ? "#1E3A5F" : "#232736"
-                                    implicitWidth: fmtLbl.implicitWidth + 12
-                                    implicitHeight: fmtLbl.implicitHeight + 6
-
-                                    Label {
-                                        id: fmtLbl
-                                        anchors.centerIn: parent
-                                        text: modelData.format
-                                        color: modelData.lossless ? "#60A5FA" : "#93C5FD"
-                                        font.pixelSize: 11
-                                        font.weight: Font.Medium
-                                    }
-                                }
-
-                                Label {
-                                    text: window.formatTime(modelData.durationSecs)
-                                    color: "#9CA3AF"
-                                    font.pixelSize: 12
-                                    font.family: "monospace"
-                                    horizontalAlignment: Text.AlignRight
-                                    Layout.preferredWidth: 44
-                                }
-
-                                ToolButton {
-                                    visible: !window.isCompact
-                                    text: "Next"
-                                    implicitHeight: 28
-                                    ToolTip.visible: hovered
-                                    ToolTip.text: qsTr("Play Next")
-                                    onClicked: player.playNext(modelData.id)
-                                }
-
-                                ToolButton {
-                                    text: "+Q"
-                                    implicitHeight: 28
-                                    ToolTip.visible: hovered
-                                    ToolTip.text: qsTr("Add to Up Next Queue")
-                                    onClicked: player.addToQueue(modelData.id)
-                                }
-
-                                ToolButton {
-                                    text: "+Pl"
-                                    implicitHeight: 28
-                                    ToolTip.visible: hovered
-                                    ToolTip.text: qsTr("Add to Virtual Playlist")
-                                    onClicked: window.openAddTrackToPlaylistDialog(modelData.id, modelData.title)
-                                }
-                            }
-                        }
                         }
 
                         // ALBUMS GRID VIEW
@@ -848,6 +1008,9 @@ ApplicationWindow {
                             model: window.albumsModel
                             ScrollBar.vertical: ScrollBar {}
 
+                            Accessible.role: Accessible.List
+                            Accessible.name: qsTr("Albums grid, %1 albums").arg(window.albumsModel.length)
+
                             delegate: Item {
                                 required property var modelData
                                 width: GridView.view.cellWidth
@@ -857,9 +1020,15 @@ ApplicationWindow {
                                     anchors.fill: parent
                                     anchors.margins: 6
                                     radius: 10
-                                    color: albumMouse.containsMouse ? "#1E222E" : "#171920"
-                                    border.color: "#262A36"
+                                    color: albumMouse.containsMouse ? theme.bgRowHover : theme.bgSurface
+                                    border.color: theme.borderSubtle
                                     border.width: 1
+
+                                    Accessible.role: Accessible.ListItem
+                                    Accessible.name: qsTr("Album %1 by %2, %3 tracks")
+                                        .arg(modelData.album)
+                                        .arg(modelData.artist)
+                                        .arg(modelData.trackCount)
 
                                     MouseArea {
                                         id: albumMouse
@@ -882,7 +1051,7 @@ ApplicationWindow {
                                             Layout.fillWidth: true
                                             Layout.preferredHeight: 140
                                             radius: 8
-                                            color: "#232736"
+                                            color: theme.bgArtwork
                                             clip: true
 
                                             Image {
@@ -898,15 +1067,16 @@ ApplicationWindow {
                                                 anchors.centerIn: parent
                                                 visible: !modelData.artworkUrl || modelData.artworkUrl.length === 0
                                                 text: "♫"
-                                                color: "#6B7280"
+                                                color: theme.textMuted
                                                 font.pixelSize: 36
+                                                Accessible.ignored: true
                                             }
                                         }
 
                                         Label {
                                             Layout.fillWidth: true
                                             text: modelData.album
-                                            color: "#F9FAFB"
+                                            color: theme.textPrimary
                                             font.pixelSize: 13
                                             font.weight: Font.DemiBold
                                             elide: Text.ElideRight
@@ -915,7 +1085,7 @@ ApplicationWindow {
                                         Label {
                                             Layout.fillWidth: true
                                             text: modelData.artist
-                                            color: "#9CA3AF"
+                                            color: theme.textSecondary
                                             font.pixelSize: 12
                                             elide: Text.ElideRight
                                         }
@@ -925,7 +1095,7 @@ ApplicationWindow {
                                             text: modelData.year
                                                   ? qsTr("%1 • %2 tracks").arg(modelData.year).arg(modelData.trackCount)
                                                   : qsTr("%1 tracks").arg(modelData.trackCount)
-                                            color: "#6B7280"
+                                            color: theme.textMuted
                                             font.pixelSize: 11
                                             elide: Text.ElideRight
                                         }
@@ -944,14 +1114,23 @@ ApplicationWindow {
                             model: window.artistsModel
                             ScrollBar.vertical: ScrollBar {}
 
+                            Accessible.role: Accessible.List
+                            Accessible.name: qsTr("Artists list, %1 artists").arg(window.artistsModel.length)
+
                             delegate: Rectangle {
                                 required property var modelData
                                 width: ListView.view.width
                                 height: 60
                                 radius: 8
-                                color: artistMouse.containsMouse ? "#1E222E" : "#171920"
-                                border.color: "#262A36"
+                                color: artistMouse.containsMouse ? theme.bgRowHover : theme.bgSurface
+                                border.color: theme.borderSubtle
                                 border.width: 1
+
+                                Accessible.role: Accessible.ListItem
+                                Accessible.name: qsTr("Artist %1, %2 albums, %3 songs")
+                                    .arg(modelData.artist)
+                                    .arg(modelData.albumCount)
+                                    .arg(modelData.trackCount)
 
                                 MouseArea {
                                     id: artistMouse
@@ -976,7 +1155,7 @@ ApplicationWindow {
                                         Layout.preferredWidth: 42
                                         Layout.preferredHeight: 42
                                         radius: 21
-                                        color: "#232736"
+                                        color: theme.bgArtwork
                                         clip: true
 
                                         Image {
@@ -992,9 +1171,10 @@ ApplicationWindow {
                                             anchors.centerIn: parent
                                             visible: !modelData.artworkUrl || modelData.artworkUrl.length === 0
                                             text: modelData.artist.length > 0 ? modelData.artist.charAt(0).toUpperCase() : "?"
-                                            color: "#93C5FD"
+                                            color: theme.textAccent
                                             font.pixelSize: 16
                                             font.weight: Font.DemiBold
+                                            Accessible.ignored: true
                                         }
                                     }
 
@@ -1005,7 +1185,7 @@ ApplicationWindow {
                                         Label {
                                             Layout.fillWidth: true
                                             text: modelData.artist
-                                            color: "#F9FAFB"
+                                            color: theme.textPrimary
                                             font.pixelSize: 14
                                             font.weight: Font.DemiBold
                                             elide: Text.ElideRight
@@ -1016,14 +1196,14 @@ ApplicationWindow {
                                             text: qsTr("%1 albums • %2 songs")
                                                   .arg(modelData.albumCount)
                                                   .arg(modelData.trackCount)
-                                            color: "#9CA3AF"
+                                            color: theme.textSecondary
                                             font.pixelSize: 12
                                         }
                                     }
 
                                     Label {
                                         text: window.formatTime(modelData.totalDurationSecs)
-                                        color: "#9CA3AF"
+                                        color: theme.textSecondary
                                         font.pixelSize: 12
                                         font.family: "monospace"
                                     }
@@ -1032,13 +1212,14 @@ ApplicationWindow {
                         }
                     }
 
-                    // Virtual Playlists Tab (Milestone 3)
+                    // Virtual Playlists Tab
                     PlaylistsView {
                         id: playlistsView
                         visible: window.activeTab === 1
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         player: player
+                        theme: theme
                         isCompact: window.isCompact
                         playlistsModel: window.playlistsModel
                         songsModel: window.songsModel
@@ -1052,13 +1233,14 @@ ApplicationWindow {
                         }
                     }
 
-                    // Instant Search Tab (Milestone 3)
+                    // Instant Search Tab
                     SearchView {
                         id: searchView
                         visible: window.activeTab === 2
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         player: player
+                        theme: theme
                         isCompact: window.isCompact
                         formatTimeFn: window.formatTime
 
@@ -1085,42 +1267,48 @@ ApplicationWindow {
                         }
                     }
 
-                    // Interactive 10-Band Equalizer & Real-Time DSP Tab (Milestone 4)
+                    // Interactive 10-Band Equalizer & Real-Time DSP Tab
                     EqualizerView {
                         id: equalizerView
                         visible: window.activeTab === 3
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         player: player
+                        theme: theme
                         isCompact: window.isCompact
                     }
                 }
             }
 
-            // Interactive Playback Queue side panel (desktop)
+            // Interactive Playback Queue side panel (desktop multi-pane right sidebar)
             QueuePanel {
                 visible: window.showQueuePanel && !window.isCompact
                 Layout.preferredWidth: 320
                 Layout.fillHeight: true
                 player: player
+                theme: theme
                 queueState: window.queueState
                 formatTimeFn: window.formatTime
                 onCloseRequested: window.showQueuePanel = false
             }
         }
 
-        // Now Playing bar with artwork thumbnail, scrubber, transport controls, speed, and volume
+        // DESKTOP NOW PLAYING BAR (with real-audio WaveformScrubber & click-to-expand artwork)
         Rectangle {
+            visible: !window.isCompact
             Layout.fillWidth: true
             implicitHeight: nowPlayingCol.implicitHeight + 20
-            color: "#1B1E27"
+            color: theme.bgNowPlaying
+
+            Accessible.role: Accessible.Pane
+            Accessible.name: qsTr("Now Playing transport bar")
 
             Rectangle {
                 anchors.top: parent.top
                 anchors.left: parent.left
                 anchors.right: parent.right
                 height: 1
-                color: "#262A36"
+                color: theme.borderSubtle
             }
 
             ColumnLayout {
@@ -1130,53 +1318,40 @@ ApplicationWindow {
                 anchors.rightMargin: 16
                 anchors.topMargin: 10
                 anchors.bottomMargin: 10
-                spacing: 6
+                spacing: 8
 
-                // Progress / scrubbing bar
+                // Waveform / progress scrubber row
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 10
 
                     Label {
-                        text: window.formatTime(scrubber.pressed ? scrubber.value : player.positionSecs)
-                        color: "#D1D5DB"
+                        text: window.formatTime(desktopWaveform.displaySecs)
+                        color: theme.textPrimary
                         font.pixelSize: 12
                         font.family: "monospace"
                         Layout.preferredWidth: 48
                     }
 
-                    Slider {
-                        id: scrubber
+                    WaveformScrubber {
+                        id: desktopWaveform
                         Layout.fillWidth: true
-                        enabled: player.hasTrack && player.durationSecs > 0
-                        from: 0
-                        to: Math.max(player.durationSecs, 0.01)
-                        value: 0
-
-                        Connections {
-                            target: player
-                            function onPositionSecsChanged() {
-                                if (!scrubber.pressed) {
-                                    scrubber.value = player.positionSecs
-                                }
-                            }
-                        }
-
-                        onPressedChanged: {
-                            if (!pressed && enabled) {
-                                player.seekTo(value)
-                            }
-                        }
-                        onMoved: {
-                            if (!pressed && enabled) {
-                                player.seekTo(value)
-                            }
+                        Layout.preferredHeight: 34
+                        theme: theme
+                        peaks: window.waveformPeaks
+                        positionSecs: player.positionSecs
+                        durationSecs: player.durationSecs
+                        interactive: player.hasTrack
+                        loading: player.waveformLoading
+                        formatTimeFn: window.formatTime
+                        onSeekRequested: function(targetSecs) {
+                            player.seekTo(targetSecs)
                         }
                     }
 
                     Label {
                         text: window.formatTime(player.durationSecs)
-                        color: "#9CA3AF"
+                        color: theme.textSecondary
                         font.pixelSize: 12
                         font.family: "monospace"
                         horizontalAlignment: Text.AlignRight
@@ -1189,13 +1364,18 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     spacing: 10
 
-                    // Current track album art thumbnail
+                    // Current track album art thumbnail (click to expand full-screen Now Playing)
                     Rectangle {
                         Layout.preferredWidth: 44
                         Layout.preferredHeight: 44
                         radius: 6
-                        color: "#252936"
+                        color: theme.bgArtwork
+                        border.color: artHover.containsMouse ? theme.borderAccent : theme.borderSubtle
+                        border.width: 1
                         clip: true
+
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("Open full-screen now playing view")
 
                         Image {
                             anchors.fill: parent
@@ -1210,8 +1390,17 @@ ApplicationWindow {
                             anchors.centerIn: parent
                             visible: !player.currentArtworkUrl || player.currentArtworkUrl.length === 0
                             text: "♪"
-                            color: "#6B7280"
+                            color: theme.textMuted
                             font.pixelSize: 20
+                            Accessible.ignored: true
+                        }
+
+                        MouseArea {
+                            id: artHover
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: window.showFullScreenPlayer = true
                         }
                     }
 
@@ -1221,7 +1410,7 @@ ApplicationWindow {
 
                         Label {
                             text: player.currentTitle
-                            color: "#F9FAFB"
+                            color: theme.textPrimary
                             font.pixelSize: 14
                             font.weight: Font.Medium
                             elide: Text.ElideRight
@@ -1232,7 +1421,7 @@ ApplicationWindow {
                             text: player.hasTrack
                                   ? qsTr("%1 • %2").arg(player.currentArtist).arg(window.formatAudioSpec(player.currentFormat, player.sampleRate, player.channels))
                                   : player.currentArtist
-                            color: "#9CA3AF"
+                            color: theme.textSecondary
                             font.pixelSize: 12
                             elide: Text.ElideRight
                             Layout.fillWidth: true
@@ -1241,9 +1430,10 @@ ApplicationWindow {
 
                     // Playback speed selector
                     ComboBox {
-                        visible: !window.isCompact
                         Layout.preferredWidth: 84
                         model: ["0.5x", "0.75x", "1.0x", "1.25x", "1.5x", "2.0x"]
+                        Accessible.role: Accessible.ComboBox
+                        Accessible.name: qsTr("Playback speed")
                         currentIndex: {
                             for (var i = 0; i < window.speedOptions.length; i++) {
                                 if (Math.abs(window.speedOptions[i] - player.playbackSpeed) < 0.02)
@@ -1256,27 +1446,15 @@ ApplicationWindow {
                         }
                     }
 
-                    Button {
-                        visible: window.isCompact
-                        text: player.playbackSpeed.toFixed(2).replace(/\.?0+$/, "") + "x"
-                        onClicked: window.cycleSpeed()
-                    }
-
                     // Volume controls
                     RowLayout {
-                        visible: !window.isCompact
                         spacing: 6
 
                         Button {
                             text: player.volume <= 0.001 ? qsTr("Muted") : qsTr("Vol")
-                            onClicked: {
-                                if (player.volume > 0.001) {
-                                    window.lastNonZeroVolume = player.volume
-                                    player.applyVolume(0.0)
-                                } else {
-                                    player.applyVolume(window.lastNonZeroVolume > 0.05 ? window.lastNonZeroVolume : 1.0)
-                                }
-                            }
+                            Accessible.role: Accessible.Button
+                            Accessible.name: player.volume <= 0.001 ? qsTr("Unmute audio") : qsTr("Mute audio")
+                            onClicked: window.toggleMute()
                         }
 
                         Slider {
@@ -1285,6 +1463,8 @@ ApplicationWindow {
                             from: 0.0
                             to: 1.0
                             value: 1.0
+                            Accessible.role: Accessible.Slider
+                            Accessible.name: qsTr("Volume, %1 percent").arg(Math.round(value * 100))
 
                             Connections {
                                 target: player
@@ -1305,22 +1485,26 @@ ApplicationWindow {
                     }
 
                     Button {
-                        visible: !window.isCompact
                         text: qsTr("Shuffle: %1").arg(player.shuffleMode)
                         highlighted: player.shuffleMode !== "Off"
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("Cycle shuffle mode, currently %1").arg(player.shuffleMode)
                         onClicked: player.cycleShuffleMode()
                     }
 
                     Button {
-                        visible: !window.isCompact
                         text: qsTr("Repeat: %1").arg(player.repeatMode)
                         highlighted: player.repeatMode !== "Off"
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("Cycle repeat mode, currently %1").arg(player.repeatMode)
                         onClicked: player.cycleRepeatMode()
                     }
 
                     Button {
                         text: player.queueCount > 0 ? qsTr("Queue (%1)").arg(player.queueCount) : qsTr("Queue")
                         highlighted: window.showQueuePanel
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("Toggle playback queue panel, %1 tracks queued").arg(player.queueCount)
                         onClicked: {
                             window.showQueuePanel = !window.showQueuePanel
                             if (window.showQueuePanel) {
@@ -1333,7 +1517,9 @@ ApplicationWindow {
                         text: "⏮"
                         enabled: player.canGoPrevious || player.hasTrack
                         ToolTip.visible: hovered
-                        ToolTip.text: qsTr("Previous Track")
+                        ToolTip.text: qsTr("Previous Track (Ctrl/Cmd+Left)")
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("Previous track")
                         onClicked: player.previousTrack()
                     }
 
@@ -1341,6 +1527,10 @@ ApplicationWindow {
                         text: player.playing ? qsTr("Pause") : qsTr("Play")
                         highlighted: true
                         enabled: player.hasTrack
+                        Accessible.role: Accessible.Button
+                        Accessible.name: player.playing
+                            ? qsTr("Pause %1").arg(player.currentTitle)
+                            : qsTr("Play %1").arg(player.currentTitle)
                         onClicked: player.togglePlayback()
                     }
 
@@ -1348,26 +1538,49 @@ ApplicationWindow {
                         text: "⏭"
                         enabled: player.canGoNext
                         ToolTip.visible: hovered
-                        ToolTip.text: qsTr("Next Track")
+                        ToolTip.text: qsTr("Next Track (Ctrl/Cmd+Right)")
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("Next track")
                         onClicked: player.nextTrack()
                     }
 
                     Button {
-                        visible: !window.isCompact
                         text: qsTr("Stop")
                         enabled: player.hasTrack && player.playbackState !== "Stopped"
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("Stop playback")
                         onClicked: player.stop()
                     }
                 }
             }
         }
 
-        // Mobile bottom navigation bar
+        // MOBILE SWIPE-TO-SKIP & PULL-UP MINI-PLAYER
+        MobileMiniPlayer {
+            visible: window.isCompact
+            Layout.fillWidth: true
+            player: player
+            theme: theme
+            onExpandRequested: window.showFullScreenPlayer = true
+        }
+
+        // MOBILE TOUCH-FRIENDLY BOTTOM NAVIGATION BAR
         Rectangle {
             visible: window.isCompact
             Layout.fillWidth: true
-            Layout.preferredHeight: 56
-            color: "#14161C"
+            Layout.preferredHeight: 62
+            color: theme.bgBottomBar
+
+            Accessible.role: Accessible.PageTabList
+            Accessible.name: qsTr("Main navigation bar")
+
+            Rectangle {
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 1
+                color: theme.borderSubtle
+            }
 
             RowLayout {
                 anchors.fill: parent
@@ -1375,17 +1588,82 @@ ApplicationWindow {
 
                 Repeater {
                     model: window.navItems
-                    delegate: ToolButton {
+                    delegate: Item {
                         required property int index
                         required property var modelData
+                        readonly property bool selected: window.activeTab === index
+
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        text: modelData.label
-                        highlighted: window.activeTab === index
-                        onClicked: window.activeTab = index
+
+                        Accessible.role: Accessible.PageTab
+                        Accessible.name: modelData.label
+                        Accessible.checked: selected
+
+                        // Active top indicator bar
+                        Rectangle {
+                            visible: selected
+                            anchors.top: parent.top
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: Math.min(parent.width - 16, 48)
+                            height: 3
+                            radius: 1.5
+                            color: theme.accentBright
+                        }
+
+                        ColumnLayout {
+                            anchors.centerIn: parent
+                            spacing: 2
+
+                            Label {
+                                Layout.alignment: Qt.AlignHCenter
+                                text: modelData.icon
+                                color: selected ? theme.accentBright : theme.textSecondary
+                                font.pixelSize: 16
+                                Accessible.ignored: true
+                            }
+
+                            Label {
+                                Layout.alignment: Qt.AlignHCenter
+                                text: modelData.shortLabel
+                                color: selected ? theme.textPrimary : theme.textSecondary
+                                font.pixelSize: 11
+                                font.weight: selected ? Font.DemiBold : Font.Normal
+                            }
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: window.activeTab = index
+                        }
                     }
                 }
             }
+        }
+    }
+
+    // PULL-UP FULL-SCREEN NOW PLAYING PLAYER OVERLAY
+    FullScreenPlayer {
+        id: fullScreenPlayer
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: parent.height
+        open: window.showFullScreenPlayer
+        player: player
+        theme: theme
+        waveformPeaks: window.waveformPeaks
+        formatTimeFn: window.formatTime
+        formatAudioSpecFn: window.formatAudioSpec
+        cycleSpeedFn: window.cycleSpeed
+        lastNonZeroVolume: window.lastNonZeroVolume
+        onCloseRequested: window.showFullScreenPlayer = false
+        onOpenQueueRequested: {
+            window.showQueuePanel = true
+            window.refreshQueueState()
+        }
+        onOpenEqualizerRequested: {
+            window.activeTab = 3
         }
     }
 
@@ -1405,6 +1683,7 @@ ApplicationWindow {
         QueuePanel {
             anchors.fill: parent
             player: player
+            theme: theme
             queueState: window.queueState
             formatTimeFn: window.formatTime
             onCloseRequested: window.showQueuePanel = false

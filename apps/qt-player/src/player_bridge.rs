@@ -1,19 +1,24 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
 use std::time::Instant;
 
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::{QList, QString, QVariant};
 use music_core::{
-    profile_frequency_response_db, AppSettings, AudioEngine, EqProfile, EqProfileBank,
-    IndexedTrack, LibraryService, PlaybackQueue, PlaybackState, Playlist, RepeatMode,
-    SearchFilter, SearchIndex, ShuffleMode, StoragePaths, Track, TrackAudioInfo, EQ_MAX_GAIN_DB,
-    EQ_MIN_GAIN_DB, TEN_BAND_FREQUENCIES_HZ,
+    extract_waveform_peaks, profile_frequency_response_db, AppSettings, AudioEngine, EqProfile,
+    EqProfileBank, IndexedTrack, LibraryService, MediaCapabilities, MediaControlEvent,
+    MediaMetadata, MediaPlaybackState, MediaPlaybackStatus, MediaSessionCoordinator, PlaybackQueue,
+    PlaybackState, Playlist, RepeatMode, SearchFilter, SearchIndex, ShuffleMode, StoragePaths,
+    ThemeMode, Track, TrackAudioInfo, DEFAULT_WAVEFORM_BINS, EQ_MAX_GAIN_DB, EQ_MIN_GAIN_DB,
+    TEN_BAND_FREQUENCIES_HZ,
 };
 use serde::Serialize;
 use uuid::Uuid;
+
+use crate::platform::create_platform_media_backend;
 
 static INITIAL_FILE_ARG: OnceLock<String> = OnceLock::new();
 
@@ -199,7 +204,16 @@ mod ffi {
         #[qproperty(i32, library_album_count, cxx_name = "libraryAlbumCount")]
         #[qproperty(i32, library_artist_count, cxx_name = "libraryArtistCount")]
         #[qproperty(i32, library_revision, cxx_name = "libraryRevision")]
+        #[qproperty(QString, theme_mode, cxx_name = "themeMode")]
+        #[qproperty(QString, theme_display_name, cxx_name = "themeDisplayName")]
+        #[qproperty(i32, waveform_revision, cxx_name = "waveformRevision")]
+        #[qproperty(bool, waveform_loading, cxx_name = "waveformLoading")]
+        #[qproperty(QString, media_backend_name, cxx_name = "mediaBackendName")]
         type PlayerController = super::PlayerControllerRust;
+
+        #[qsignal]
+        #[cxx_name = "raiseWindowRequested"]
+        fn raise_window_requested(self: Pin<&mut PlayerController>);
 
         #[qinvokable]
         #[cxx_name = "openFile"]
@@ -255,8 +269,16 @@ mod ffi {
         fn seek_to(self: Pin<&mut PlayerController>, position_secs: f64);
 
         #[qinvokable]
+        #[cxx_name = "seekRelative"]
+        fn seek_relative(self: Pin<&mut PlayerController>, delta_secs: f64);
+
+        #[qinvokable]
         #[cxx_name = "applyVolume"]
         fn apply_volume(self: Pin<&mut PlayerController>, volume: f64);
+
+        #[qinvokable]
+        #[cxx_name = "adjustVolume"]
+        fn adjust_volume(self: Pin<&mut PlayerController>, delta: f64);
 
         #[qinvokable]
         #[cxx_name = "applyPlaybackSpeed"]
@@ -468,7 +490,25 @@ mod ffi {
         #[qinvokable]
         #[cxx_name = "deleteCustomEqProfile"]
         fn delete_custom_eq_profile(self: Pin<&mut PlayerController>, name: &QString) -> bool;
+
+        // Theme & Waveform (Milestone 5)
+        #[qinvokable]
+        #[cxx_name = "applyThemeMode"]
+        fn apply_theme_mode(self: Pin<&mut PlayerController>, mode: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "cycleThemeMode"]
+        fn cycle_theme_mode(self: Pin<&mut PlayerController>);
+
+        #[qinvokable]
+        #[cxx_name = "waveformPeaksJson"]
+        fn waveform_peaks_json(self: &PlayerController) -> QString;
     }
+}
+
+struct PendingWaveform {
+    generation: u64,
+    peaks: Option<Vec<f32>>,
 }
 
 pub struct PlayerControllerRust {
@@ -508,6 +548,17 @@ pub struct PlayerControllerRust {
     library_album_count: i32,
     library_artist_count: i32,
     library_revision: i32,
+    theme_mode: QString,
+    theme_display_name: QString,
+    waveform_revision: i32,
+    waveform_loading: bool,
+    media_backend_name: QString,
+    active_theme: ThemeMode,
+    current_artwork_path: Option<PathBuf>,
+    waveform_generation: u64,
+    waveform_peaks: Vec<f32>,
+    pending_waveform: Arc<Mutex<Option<PendingWaveform>>>,
+    media_session: MediaSessionCoordinator,
     eq_bank: EqProfileBank,
     current_eq_preamp: f32,
     current_eq_gains: [f32; 10],
@@ -571,10 +622,14 @@ impl PlayerControllerRust {
         };
         let shuffle = restored.shuffle_mode;
         let repeat = restored.repeat_mode;
+        let active_theme = restored.theme_mode;
 
         let mut queue = PlaybackQueue::new();
         queue.set_shuffle(shuffle);
         queue.set_repeat(repeat);
+
+        let media_session = MediaSessionCoordinator::new(create_platform_media_backend());
+        let media_backend_name = media_session.backend_name();
 
         let engine = match AudioEngine::new() {
             Ok(eng) => {
@@ -647,6 +702,17 @@ impl PlayerControllerRust {
             library_album_count: album_count,
             library_artist_count: artist_count,
             library_revision: rev as i32,
+            theme_mode: QString::from(active_theme.as_key()),
+            theme_display_name: QString::from(active_theme.display_name()),
+            waveform_revision: 1,
+            waveform_loading: false,
+            media_backend_name: QString::from(media_backend_name),
+            active_theme,
+            current_artwork_path: None,
+            waveform_generation: 0,
+            waveform_peaks: Vec::new(),
+            pending_waveform: Arc::new(Mutex::new(None)),
+            media_session,
             eq_bank,
             current_eq_preamp,
             current_eq_gains,
@@ -941,6 +1007,20 @@ impl ffi::PlayerController {
             }
         }
         self.as_mut().sync_state();
+        self.as_mut().sync_os_media_controls(true);
+    }
+
+    fn seek_relative(mut self: Pin<&mut Self>, delta_secs: f64) {
+        if !*self.has_track() || !delta_secs.is_finite() {
+            return;
+        }
+        let duration = *self.duration_secs();
+        let target = if duration > 0.0 {
+            (*self.position_secs() + delta_secs).clamp(0.0, duration)
+        } else {
+            (*self.position_secs() + delta_secs).max(0.0)
+        };
+        self.as_mut().seek_to(target);
     }
 
     fn apply_volume(mut self: Pin<&mut Self>, volume: f64) {
@@ -956,6 +1036,14 @@ impl ffi::PlayerController {
             self.as_mut().set_volume(clamped);
             self.persist_current_settings();
         }
+    }
+
+    fn adjust_volume(mut self: Pin<&mut Self>, delta: f64) {
+        if !delta.is_finite() {
+            return;
+        }
+        let target = (*self.volume() + delta).clamp(0.0, 1.0);
+        self.as_mut().apply_volume(target);
     }
 
     fn apply_playback_speed(mut self: Pin<&mut Self>, speed: f64) {
@@ -1023,6 +1111,23 @@ impl ffi::PlayerController {
             self.as_mut().handle_track_finished();
         }
 
+        // Apply completed off-thread waveform peaks if they match the active track.
+        let ready_waveform = self
+            .pending_waveform
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        if let Some(done) = ready_waveform {
+            if done.generation == self.waveform_generation {
+                self.as_mut().rust_mut().waveform_peaks = done.peaks.unwrap_or_default();
+                if *self.waveform_loading() {
+                    self.as_mut().set_waveform_loading(false);
+                }
+                let next_rev = self.waveform_revision.wrapping_add(1);
+                self.as_mut().set_waveform_revision(next_rev);
+            }
+        }
+
         // Poll library worker atomics lock-free; only fetch snapshots when revisions change.
         let lib_poll = self
             .library
@@ -1054,6 +1159,10 @@ impl ffi::PlayerController {
                 self.as_mut().set_playlists_revision(pl_rev as i32);
             }
         }
+
+        // Drain inbound OS media-control commands and publish any metadata/state changes.
+        self.as_mut().drain_os_media_events();
+        self.as_mut().sync_os_media_controls(false);
     }
 
     fn handle_track_finished(mut self: Pin<&mut Self>) {
@@ -2053,6 +2162,136 @@ impl ffi::PlayerController {
         self.as_mut().set_eq_revision(next);
     }
 
+    // -------------------------------------------------------------------------
+    // Theme Mode, Waveform Peaks & OS Media Controls (Milestone 5)
+    // -------------------------------------------------------------------------
+
+    fn apply_theme_mode(mut self: Pin<&mut Self>, mode: &QString) {
+        let Some(parsed) = ThemeMode::parse(&mode.to_string()) else {
+            return;
+        };
+        if self.active_theme == parsed {
+            return;
+        }
+        self.as_mut().rust_mut().active_theme = parsed;
+        self.as_mut()
+            .set_theme_mode(QString::from(parsed.as_key()));
+        self.as_mut()
+            .set_theme_display_name(QString::from(parsed.display_name()));
+        self.persist_current_settings();
+    }
+
+    fn cycle_theme_mode(mut self: Pin<&mut Self>) {
+        let next = self.active_theme.cycle();
+        let key = QString::from(next.as_key());
+        self.as_mut().apply_theme_mode(&key);
+    }
+
+    fn waveform_peaks_json(&self) -> QString {
+        let json = serde_json::to_string(&self.waveform_peaks).unwrap_or_else(|_| "[]".to_string());
+        QString::from(json.as_str())
+    }
+
+    fn start_waveform_extraction(mut self: Pin<&mut Self>, path: PathBuf) {
+        let next_gen = self.waveform_generation.wrapping_add(1);
+        self.as_mut().rust_mut().waveform_generation = next_gen;
+        self.as_mut().rust_mut().waveform_peaks.clear();
+        if let Ok(mut slot) = self.pending_waveform.lock() {
+            *slot = None;
+        }
+        self.as_mut().set_waveform_loading(true);
+        let next_rev = self.waveform_revision.wrapping_add(1);
+        self.as_mut().set_waveform_revision(next_rev);
+
+        let slot = Arc::clone(&self.pending_waveform);
+        let _ = thread::Builder::new()
+            .name("music-waveform-worker".into())
+            .spawn(move || {
+                let peaks = extract_waveform_peaks(&path, DEFAULT_WAVEFORM_BINS)
+                    .ok()
+                    .map(|wf| wf.peaks);
+                if let Ok(mut guard) = slot.lock() {
+                    let is_newer = guard
+                        .as_ref()
+                        .map_or(true, |prev| next_gen >= prev.generation);
+                    if is_newer {
+                        *guard = Some(PendingWaveform {
+                            generation: next_gen,
+                            peaks,
+                        });
+                    }
+                }
+            });
+    }
+
+    fn drain_os_media_events(mut self: Pin<&mut Self>) {
+        let events = self.as_mut().rust_mut().media_session.drain_events();
+        for event in events {
+            match event {
+                MediaControlEvent::Play => self.as_mut().play(),
+                MediaControlEvent::Pause => self.as_mut().pause(),
+                MediaControlEvent::TogglePlayPause => self.as_mut().toggle_playback(),
+                MediaControlEvent::Stop => self.as_mut().stop(),
+                MediaControlEvent::Next => {
+                    let _ = self.as_mut().next_track();
+                }
+                MediaControlEvent::Previous => {
+                    let _ = self.as_mut().previous_track();
+                }
+                MediaControlEvent::SeekRelative(delta) => self.as_mut().seek_relative(delta),
+                MediaControlEvent::SetPosition(pos) => self.as_mut().seek_to(pos),
+                MediaControlEvent::SetVolume(vol) => self.as_mut().apply_volume(vol),
+                MediaControlEvent::RaiseWindow => self.as_mut().raise_window_requested(),
+                MediaControlEvent::Quit => self.as_mut().stop(),
+            }
+        }
+    }
+
+    fn sync_os_media_controls(mut self: Pin<&mut Self>, force_position_sync: bool) {
+        let has_track = *self.has_track();
+        let metadata = if has_track {
+            let track_id_str = self.current_track_id().to_string();
+            let art_url = self.current_artwork_url().to_string();
+            let duration = *self.duration_secs();
+            Some(MediaMetadata {
+                track_id: (!track_id_str.is_empty()).then_some(track_id_str),
+                title: self.current_title().to_string(),
+                artist: self.current_artist().to_string(),
+                album: self.current_album().to_string(),
+                duration_secs: (duration > 0.0).then_some(duration),
+                artwork_path: self.current_artwork_path.clone(),
+                artwork_url: (!art_url.is_empty()).then_some(art_url),
+            })
+        } else {
+            None
+        };
+
+        let capabilities = MediaCapabilities {
+            can_play: has_track,
+            can_pause: has_track,
+            can_stop: has_track,
+            can_next: *self.can_go_next(),
+            can_previous: *self.can_go_previous() || has_track,
+            can_seek: has_track && *self.duration_secs() > 0.0,
+        };
+
+        let state = match self.playback_state().to_string().as_str() {
+            "Playing" => MediaPlaybackState::Playing,
+            "Paused" => MediaPlaybackState::Paused,
+            _ => MediaPlaybackState::Stopped,
+        };
+        let status = MediaPlaybackStatus {
+            state,
+            position_secs: *self.position_secs(),
+            playback_rate: *self.playback_speed(),
+        };
+
+        let media = &mut self.as_mut().rust_mut().media_session;
+        media.sync_metadata(metadata);
+        media.sync_capabilities(capabilities);
+        media.sync_playback(status, force_position_sync);
+    }
+
     fn play_track_by_id(mut self: Pin<&mut Self>, track_id: Uuid) -> bool {
         let found = self.library.as_ref().and_then(|svc| {
             svc.snapshot()
@@ -2092,18 +2331,23 @@ impl ffi::PlayerController {
 
         match load_and_play {
             Ok(info) => {
-                let artwork_url = self
+                let artwork_path = self
                     .library
                     .as_ref()
-                    .and_then(|svc| svc.artwork_for_file(path))
-                    .map(|p| path_to_file_url(&p))
+                    .and_then(|svc| svc.artwork_for_file(path));
+                let artwork_url = artwork_path
+                    .as_deref()
+                    .map(path_to_file_url)
                     .unwrap_or_default();
+                self.as_mut().rust_mut().current_artwork_path = artwork_path;
                 let id_str = track_id.map(|u| u.to_string()).unwrap_or_default();
                 self.as_mut()
                     .set_current_track_id(QString::from(id_str.as_str()));
                 self.as_mut().apply_track_info(path, &info, &artwork_url);
+                self.as_mut().start_waveform_extraction(path.to_path_buf());
                 self.as_mut().set_error_message(QString::from(""));
                 self.as_mut().sync_state();
+                self.as_mut().sync_os_media_controls(true);
                 true
             }
             Err(msg) => {
@@ -2206,6 +2450,7 @@ impl ffi::PlayerController {
         settings.custom_eq_profiles = self.eq_bank.custom_profiles().to_vec();
         settings.shuffle_mode = self.queue.shuffle();
         settings.repeat_mode = self.queue.repeat();
+        settings.theme_mode = self.active_theme;
         let _ = svc.update_settings_async(settings);
     }
 }
@@ -2357,6 +2602,11 @@ mod tests {
         assert_eq!(state.shuffle_mode.to_string(), "Off");
         assert_eq!(state.queue_count, 0);
         assert_eq!(state.eq_bank.all_profiles().len(), 7);
+        assert_eq!(state.theme_mode.to_string(), "dark");
+        assert_eq!(state.theme_display_name.to_string(), "Dark");
+        assert!(!state.waveform_loading);
+        assert!(state.waveform_peaks.is_empty());
+        assert_eq!(state.media_backend_name.to_string(), "noop");
         assert!(state.library.is_some());
     }
 
