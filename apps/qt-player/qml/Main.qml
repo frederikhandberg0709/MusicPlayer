@@ -1380,6 +1380,8 @@ ApplicationWindow {
                     PlaylistsView {
                         id: playlistsView
                         visible: window.activeTab === 1
+                        sheetBackdropItem: window.background
+                        sheetContentItem: window.contentItem
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         player: player

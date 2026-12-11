@@ -20,6 +20,10 @@ Item {
     // Compact only: the list is one screen and a playlist opens as a second one.
     property bool detailOpen: false
 
+    // Window items the sheets blur behind themselves
+    property Item sheetBackdropItem: null
+    property Item sheetContentItem: null
+
     signal requestRefreshPlaylists()
     signal requestImportM3u()
     signal requestExportM3u(string playlistId, string playlistName)
@@ -240,7 +244,7 @@ Item {
             onTriggered: {
                 if (playlistContextMenu.contextPlaylist) {
                     root.selectPlaylist(playlistContextMenu.contextPlaylist.id)
-                    renameDialog.open()
+                    root.openRenameSheet()
                 }
             }
         }
@@ -348,82 +352,34 @@ Item {
         }
     }
 
-    // Create Playlist Dialog
-    Dialog {
-        id: createDialog
-        title: qsTr("New Virtual Playlist")
-        modal: true
-        anchors.centerIn: Overlay.overlay
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        width: Math.min(parent ? parent.width - 32 : 360, 380)
+    // Create / rename playlist sheet
+    PlaylistNameSheet {
+        id: nameSheet
+        theme: root.theme
+        backdropItem: root.sheetBackdropItem
+        contentSourceItem: root.sheetContentItem
+        playlists: root.playlistsModel
 
-        onOpened: {
-            newPlaylistNameField.text = ""
-            newPlaylistNameField.forceActiveFocus()
-        }
-
-        onAccepted: {
-            var trimmed = newPlaylistNameField.text.trim()
-            if (trimmed.length > 0) {
-                var newId = player.createPlaylist(trimmed)
-                // Refresh first so the new id resolves when it's selected.
-                root.requestRefreshPlaylists()
-                if (newId && newId.length > 0)
-                    root.openPlaylist(newId)
+        onSubmitted: function(name) {
+            if (nameSheet.renaming) {
+                if (root.selectedPlaylistId.length > 0) {
+                    player.renamePlaylist(root.selectedPlaylistId, name)
+                    root.requestRefreshPlaylists()
+                }
+                return
             }
-        }
-
-        ColumnLayout {
-            width: parent.width
-            spacing: 8
-
-            Label {
-                text: qsTr("Playlists store lightweight virtual references — no audio files are copied.")
-                color: root.theme.textSecondary
-                font.pixelSize: 12
-                wrapMode: Text.Wrap
-                Layout.fillWidth: true
-            }
-
-            TextField {
-                id: newPlaylistNameField
-                Layout.fillWidth: true
-                placeholderText: qsTr("Playlist name (e.g. Late Night FLAC)")
-                onAccepted: createDialog.accept()
-            }
+            var newId = player.createPlaylist(name)
+            // Refresh first so the new id resolves when it's selected.
+            root.requestRefreshPlaylists()
+            if (newId && newId.length > 0)
+                root.openPlaylist(newId)
         }
     }
 
-    // Rename Playlist Dialog
-    Dialog {
-        id: renameDialog
-        title: qsTr("Rename Playlist")
-        modal: true
-        anchors.centerIn: Overlay.overlay
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        width: Math.min(parent ? parent.width - 32 : 360, 380)
-
-        onOpened: {
-            var pl = root.selectedPlaylistObj()
-            renameField.text = pl ? pl.name : ""
-            renameField.selectAll()
-            renameField.forceActiveFocus()
-        }
-
-        onAccepted: {
-            var trimmed = renameField.text.trim()
-            if (trimmed.length > 0 && root.selectedPlaylistId.length > 0) {
-                player.renamePlaylist(root.selectedPlaylistId, trimmed)
-                root.requestRefreshPlaylists()
-            }
-        }
-
-        TextField {
-            id: renameField
-            width: parent.width
-            placeholderText: qsTr("New playlist name")
-            onAccepted: renameDialog.accept()
-        }
+    function openRenameSheet() {
+        var pl = selectedPlaylistObj()
+        if (pl)
+            nameSheet.openRename(pl.name)
     }
 
     // Delete Playlist Confirmation Dialog
@@ -578,7 +534,7 @@ Item {
 
         MenuItem {
             text: qsTr("Rename...")
-            onTriggered: renameDialog.open()
+            onTriggered: root.openRenameSheet()
         }
 
         MenuItem {
@@ -675,7 +631,7 @@ Item {
                         icon: "plus"
                         text: qsTr("New")
                         tooltip: qsTr("Create new playlist")
-                        onClicked: createDialog.open()
+                        onClicked: nameSheet.openCreate()
                     }
                 }
 
@@ -858,7 +814,7 @@ Item {
                     Button {
                         text: qsTr("Create Playlist")
                         highlighted: true
-                        onClicked: createDialog.open()
+                        onClicked: nameSheet.openCreate()
                     }
 
                     Button {

@@ -1,22 +1,16 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Effects
 import QtQuick.Layouts
 import Music.Player
 
-// "Add to playlist" sheet: a frosted card over a blurred, dimmed copy of the window.
+// "Add to playlist" sheet (see SheetPopup for the frosted card + blurred backdrop).
 // Playlists that already hold the track show an "Added" chip; picking one of those asks
 // inline before adding a second copy instead of silently duplicating the song.
-Popup {
+SheetPopup {
     id: root
 
-    required property var theme
     required property var player
     property var playlists: []
-
-    // Items captured for the blurred backdrop (the window background and its content item).
-    property Item backdropItem: null
-    property Item contentSourceItem: null
 
     property string trackId: ""
     property string trackTitle: ""
@@ -110,111 +104,9 @@ Popup {
         onTriggered: root.close()
     }
 
-    parent: Overlay.overlay
-    anchors.centerIn: Overlay.overlay
-    modal: true
-    focus: true
-    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     width: Math.min((parent ? parent.width : 460) - 32, 440)
     // Hug the content; long lists scroll once the card reaches its maximum height.
     height: Math.min((parent ? parent.height : 560) - 48, 560, contentItem.implicitHeight)
-    padding: 0
-
-    // ── Backdrop: the live window, blurred and dimmed ──
-    Overlay.modal: Item {
-        // Popup drives the dimmer's opacity 0 <-> 1 through QML, so this fades it.
-        Behavior on opacity { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
-
-        Item {
-            id: snapshot
-            anchors.fill: parent
-            visible: false
-
-            Rectangle {
-                anchors.fill: parent
-                color: root.theme.bgWindow
-            }
-            ShaderEffectSource {
-                anchors.fill: parent
-                sourceItem: root.visible ? root.backdropItem : null
-                live: root.visible
-                // Half resolution: the blur hides the detail and this keeps it cheap.
-                textureSize: Qt.size(Math.max(1, width / 2), Math.max(1, height / 2))
-            }
-            ShaderEffectSource {
-                x: root.contentSourceItem ? root.contentSourceItem.x : 0
-                y: root.contentSourceItem ? root.contentSourceItem.y : 0
-                width: root.contentSourceItem ? root.contentSourceItem.width : 0
-                height: root.contentSourceItem ? root.contentSourceItem.height : 0
-                sourceItem: root.visible ? root.contentSourceItem : null
-                live: root.visible
-                textureSize: Qt.size(Math.max(1, width / 2), Math.max(1, height / 2))
-            }
-        }
-
-        MultiEffect {
-            anchors.fill: parent
-            source: snapshot
-            autoPaddingEnabled: false
-            blurEnabled: true
-            blur: 1.0
-            blurMax: 48
-            blurMultiplier: 0.8
-            saturation: 0.15
-        }
-
-        Rectangle {
-            anchors.fill: parent
-            color: root.theme.modalScrim
-        }
-    }
-
-    enter: Transition {
-        ParallelAnimation {
-            NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; duration: 180; easing.type: Easing.OutCubic }
-            NumberAnimation { property: "scale"; from: 0.94; to: 1.0; duration: 260; easing.type: Easing.OutBack; easing.overshoot: 1.2 }
-        }
-    }
-    exit: Transition {
-        ParallelAnimation {
-            NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; duration: 140; easing.type: Easing.InCubic }
-            NumberAnimation { property: "scale"; from: 1.0; to: 0.97; duration: 140; easing.type: Easing.InCubic }
-        }
-    }
-
-    background: Item {
-        // Soft drop shadow under the card. Analytic (no texture), so it follows the card as the
-        // popup grows; a MultiEffect over a hidden source kept its first size and left the
-        // bottom of a taller card unpainted.
-        RectangularShadow {
-            anchors.fill: parent
-            radius: 20
-            offset.y: 14
-            blur: 48
-            color: root.theme.modalShadow
-        }
-        Rectangle {
-            anchors.fill: parent
-            radius: 20
-            color: root.theme.bgModal
-        }
-        // Faint accent glow along the top edge, tinted by the playing cover
-        Rectangle {
-            anchors.fill: parent
-            radius: 20
-            gradient: Gradient {
-                GradientStop { position: 0.0; color: root.theme.withAlpha(root.theme.accent, root.theme.isLight ? 0.07 : 0.12) }
-                GradientStop { position: 0.35; color: "transparent" }
-            }
-        }
-        Rectangle {
-            anchors.fill: parent
-            radius: 20
-            color: "transparent"
-            border.width: 1
-            border.color: root.theme.borderGlass
-        }
-    }
 
     contentItem: ColumnLayout {
         spacing: 0
