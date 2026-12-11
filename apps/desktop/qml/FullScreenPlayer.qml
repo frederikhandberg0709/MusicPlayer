@@ -37,11 +37,23 @@ Rectangle {
     signal muteToggled()
     signal volumeMoved(real value)
 
+    // The sheet's offset from the top of the window while it is shown: follows the fingers
+    // during a swipe down and is driven by `sheetSpring` when it opens, closes or springs back.
     property real dragDismissY: 0.0
-    property bool dismissing: false
+    // On screen (open, or still sliding away after closing). Set only by the open/close logic.
+    property bool sheetShown: false
     property bool instantClose: false
-    // While closed: how far the mini player's swipe-up has pulled this up from the bottom edge.
+    // While closed: how far the mini player's swipe-up has pulled this up from the bottom edge,
+    // and how fast (px/s, upwards) it was moving when the fingers let go.
     property real pullUpDistance: 0.0
+    property real pullUpVelocity: 0.0
+
+    readonly property real hostHeight: parent ? parent.height : 1000
+    // How much of the window the sheet covers, 0..1. Main.qml dims the page underneath by it.
+    readonly property real coverage: visible ? Math.max(0, Math.min(1, 1 - y / Math.max(1, hostHeight))) : 0
+    // A closing sheet aims a little past the bottom edge so it leaves the window still moving,
+    // instead of creeping over the last few pixels.
+    readonly property real sheetExitY: hostHeight + Math.max(24, hostHeight * 0.08)
 
     readonly property bool wide: width >= 820 && width > height * 1.15
     readonly property string artUrl: player.currentArtworkUrl || ""
@@ -94,19 +106,40 @@ Rectangle {
     onCurrentInfoChanged: syncCards()
     onPreviousInfoChanged: syncCards()
     onNextInfoChanged: syncCards()
-    Component.onCompleted: syncCards()
+    Component.onCompleted: {
+        sheetShown = open
+        syncCards()
+    }
 
     onOpenChanged: {
         if (open) {
-            dismissAnim.stop()
-            dismissing = false
-            instantClose = false
-            dragDismissY = 0
             swipeSpring.stop()
             swipeSpring.pendingAction = ""
             swipeSettling = false
             swipeX = 0
             syncCards()
+            // Rise from wherever the sheet is: still sliding away, pulled up by the mini player
+            // (carrying on at the speed it was thrown), or tucked below the window.
+            var v0 = 0
+            if (sheetSpring.running) {
+                v0 = sheetSpring.velocity
+            } else {
+                var pulled = pullUpDistance > 0.5
+                dragDismissY = Math.max(0, hostHeight - (pulled ? pullUpDistance : 0))
+                v0 = pulled ? -Math.max(0, pullUpVelocity) : 0
+            }
+            sheetShown = true
+            settleSheetTo(0, v0, false)
+        } else if (instantClose || !sheetShown) {
+            // A swipe already carried the sheet off screen.
+            sheetSpring.stop()
+            sheetShown = false
+            dragDismissY = 0
+        } else if (!(sheetSpring.running && sheetSpring.closing)) {
+            // Minimize button, Escape, navigation: slide away from wherever the sheet is.
+            // A trackpad drag in progress no longer owns it.
+            gestureArea.resetWheel()
+            settleSheetTo(sheetExitY, sheetSpring.running ? sheetSpring.velocity : 0, true)
         }
     }
 
@@ -282,30 +315,69 @@ Rectangle {
         onTriggered: root.absorbingWheel = false
     }
 
-    function settleDismissTo(target, velocity, shouldClose) {
-        var distance = Math.abs(target - dragDismissY)
-        var speed = Math.abs(velocity)
-        var towards = (target - dragDismissY) * velocity > 0
-        var ms = towards && speed > 1 ? 3000 * distance / speed : 240
-        dismissAnim.stop()
-        dismissAnim.willClose = shouldClose
-        dismissAnim.from = dragDismissY
-        dismissAnim.to = target
-        dismissAnim.duration = Math.max(140, Math.min(300, ms))
-        dismissing = true
-        dismissAnim.start()
+    // ── Sheet motion ──
+    // Released partway down: flicked down (or let go past the threshold) closes, flicked back
+    // up stays open.
+    function releaseSheet(velocity) {
+        var close = (velocity > 500 && dragDismissY > 24)
+            || (dragDismissY > dismissThreshold && velocity > -300)
+        if (close)
+            settleSheetTo(sheetExitY, velocity, true)
+        else
+            settleSheetTo(0, velocity, false)
     }
 
-    function finishDismissSettle() {
-        var shouldClose = dismissAnim.willClose
-        dismissAnim.willClose = false
-        dismissing = false
-        if (shouldClose) {
+    // Moves the sheet with a critically damped spring that starts at the gesture's velocity
+    // (px/s), so it carries on exactly as the fingers left it: no jump, no sudden lurch, and
+    // a soft landing when it comes back up.
+    function settleSheetTo(target, velocity, closing) {
+        // A wild velocity estimate (a jittery last sample) must not fling the sheet out of sight.
+        var v0 = Math.max(-sheetSpring.maxSpeed, Math.min(sheetSpring.maxSpeed, velocity))
+        // A thrown sheet aims further out, so it keeps some of its momentum as it leaves
+        // instead of braking towards the edge; a gentle release still takes ~0.3 s.
+        if (closing)
+            target = Math.max(target, hostHeight + Math.max(0, v0) * 0.05)
+        var x0 = dragDismissY - target
+        var omega = sheetSpring.baseOmega
+        if (!closing && Math.abs(x0) > 0.5 && v0 * x0 < 0) {
+            // Thrown towards the resting place: stiffen just enough to land without
+            // overshooting past the top of the window.
+            omega = Math.min(sheetSpring.maxOmega, Math.max(omega, Math.abs(v0 / x0)))
+            if (Math.abs(v0) > omega * Math.abs(x0))
+                v0 = -omega * x0
+        }
+        sheetSpring.closing = closing
+        sheetSpring.target = target
+        sheetSpring.x0 = x0
+        sheetSpring.v0 = v0
+        sheetSpring.omega = omega
+        sheetSpring.t = 0
+        sheetSpring.velocity = v0
+        if (!sheetSpring.running)
+            sheetSpring.start()
+    }
+
+    // A new vertical gesture caught the sheet mid-flight: hold it right where it is.
+    function catchSheet() {
+        sheetSpring.stop()
+        sheetSpring.closing = false
+        sheetSpring.velocity = 0
+    }
+
+    function finishSheetSettle() {
+        if (!sheetSpring.closing) {
+            dragDismissY = sheetSpring.target
+            return
+        }
+        sheetSpring.closing = false
+        if (open) {
+            // Already off screen: close without another slide.
             instantClose = true
             closeRequested()
-            dragDismissY = 0
             instantClose = false
         }
+        sheetShown = false
+        dragDismissY = 0
     }
 
     FrameAnimation {
@@ -336,30 +408,50 @@ Rectangle {
         }
     }
 
-    NumberAnimation {
-        id: dismissAnim
-        target: root
-        property: "dragDismissY"
-        easing.type: Easing.OutCubic
-        property bool willClose: false
-        onRunningChanged: if (!running && root.dismissing) root.finishDismissSettle()
+    FrameAnimation {
+        id: sheetSpring
+        // ~0.45 s response: a close from rest leaves the window in about 0.3 s, an open
+        // settles softly over the following moments.
+        readonly property real baseOmega: 2 * Math.PI / 0.45
+        readonly property real maxOmega: 40
+        readonly property real maxSpeed: 5000
+        // Runs out past the bottom edge (`sheetExitY`) and closes the moment it is off screen.
+        property bool closing: false
+        property real target: 0
+        property real x0: 0
+        property real v0: 0
+        property real omega: baseOmega
+        property real t: 0
+        // Current speed in px/s, so an interrupted motion hands off without a seam.
+        property real velocity: 0
+
+        onTriggered: {
+            // Capped so a stalled frame continues smoothly instead of skipping ahead.
+            t += Math.min(frameTime, 1 / 30)
+            var e = Math.exp(-omega * t)
+            var b = v0 + omega * x0
+            var x = (x0 + b * t) * e
+            velocity = (v0 - omega * b * t) * e
+            var pos = target + x
+            var settled = Math.abs(x) < 0.4 && Math.abs(velocity) < 12
+            if (settled || (closing && pos >= root.hostHeight)) {
+                stop()
+                root.finishSheetSettle()
+            } else {
+                root.dragDismissY = Math.max(0, pos)
+            }
+        }
     }
 
     color: root.theme.bgWindow
     clip: true
-    // 0 = fully open, 1 = tucked below the window. Animating this (rather than `y`) keeps the
-    // player from sliding down across the window at startup while the window gets its size.
-    property real slide: open ? 0.0 : 1.0
-    Behavior on slide {
-        enabled: !root.instantClose
-        NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
-    }
 
-    visible: open || slide < 0.999 || pullUpDistance > 0.5
-    // The min() lets the open slide take over from a pull-up without a jump.
-    y: Math.min(parent ? parent.height : 1000,
-                dragDismissY + Math.min(slide * (parent ? parent.height : 1000),
-                                        (parent ? parent.height : 1000) - pullUpDistance))
+    visible: sheetShown || pullUpDistance > 0.5
+    // Closed and at rest it sits just below the window (or rides the mini player's pull-up),
+    // tracking the window height without animating, e.g. while the window gets its size.
+    y: sheetShown
+        ? Math.min(hostHeight, Math.max(0, dragDismissY))
+        : Math.max(0, hostHeight - pullUpDistance)
     z: 50
 
     Accessible.role: Accessible.Dialog
@@ -478,16 +570,10 @@ Rectangle {
                 return
             }
             root.grabSwipe()
-            if (dismissAnim.running) {
-                dismissAnim.stop()
-                root.dismissing = false
-                dismissAnim.willClose = false
-            }
             var pt = scenePos(mouse.x, mouse.y)
             startX = pt.x
             startY = pt.y
             baseSwipeX = root.rawSwipeFor(root.swipeX)
-            baseDismissY = root.dragDismissY
             axis = ""
             samples = []
             addSample(pt.x, pt.y)
@@ -506,7 +592,12 @@ Rectangle {
                     : 10
                 if (Math.abs(dx) < slop && Math.abs(dy) < slop) return
                 if (Math.abs(dx) >= Math.abs(dy)) axis = "x"
-                else axis = dy > 0 ? "y" : "none"
+                // Upwards only grabs a sheet that is still on its way (it can be pushed back up).
+                else axis = dy > 0 || root.dragDismissY > 0.5 ? "y" : "none"
+                if (axis === "y") {
+                    root.catchSheet()
+                    baseDismissY = root.dragDismissY
+                }
                 startX = pt.x
                 startY = pt.y
                 dx = 0
@@ -534,14 +625,7 @@ Rectangle {
                 root.releaseSwipe(v.x)
             } else if (axis === "y") {
                 root.dragDismissY = Math.max(0, baseDismissY + (pt.y - startY))
-                var shouldDismiss = root.dragDismissY > root.dismissThreshold
-                    || (v.y > 500 && root.dragDismissY > 24)
-                if (shouldDismiss) {
-                    var targetY = root.parent ? root.parent.height : root.height
-                    root.settleDismissTo(targetY, v.y, true)
-                } else {
-                    root.settleDismissTo(0, v.y, false)
-                }
+                root.releaseSheet(v.y)
             }
             // A cover caught mid-settle by a touch that then didn't swipe sideways.
             if (axis !== "x" && root.swipeX !== 0 && !root.swipeSettling)
@@ -551,8 +635,8 @@ Rectangle {
         }
 
         onCanceled: {
-            if (axis === "y")
-                root.settleDismissTo(0, 0, false)
+            if (axis === "y" && root.open)
+                root.settleSheetTo(0, 0, false)
             if (root.swipeX !== 0 && !root.swipeSettling)
                 root.releaseSwipe(0)
             axis = ""
@@ -583,10 +667,7 @@ Rectangle {
             } else if (prevAxis === "y" && root.dragDismissY !== 0) {
                 // The player is not under the pointer for the rest of this gesture's inertia.
                 root.startAbsorbingWheel()
-                if (root.dragDismissY > root.dismissThreshold || (v.y > 500 && root.dragDismissY > 24)) {
-                    root.settleDismissTo(root.parent ? root.parent.height : root.height, v.y, true)
-                } else
-                    root.settleDismissTo(0, v.y, false)
+                root.releaseSheet(v.y)
             }
             // A cover caught mid-settle by fingers that then didn't swipe sideways.
             if (prevAxis !== "x" && root.swipeX !== 0 && !root.swipeSettling)
@@ -647,15 +728,15 @@ Rectangle {
                     root.grabSwipe()
                     // Continue from wherever the cover is (it may have been caught mid-settle).
                     wheelRawX = root.rawSwipeFor(root.swipeX)
-                } else if (dy > 0) {
+                } else if (dy > 0 || root.dragDismissY > 0.5) {
+                    // Upwards only grabs a sheet that is still on its way (it can be pushed back up).
                     wheelAxis = "y"
                     if (root.swipeX !== 0 && !root.swipeSettling)
                         root.releaseSwipe(0)
-                    if (dismissAnim.running) {
-                        dismissAnim.stop()
-                        root.dismissing = false
-                        dismissAnim.willClose = false
-                    }
+                    // Catch a sliding sheet where it is, rather than letting it finish (or
+                    // jumping it back to the top), and carry on the drag from there.
+                    root.catchSheet()
+                    wheelRawY = root.dragDismissY
                 } else {
                     return
                 }
@@ -685,8 +766,7 @@ Rectangle {
                     wheelLocked = true
                     wheelRawY = 0
                     root.startAbsorbingWheel()
-                    var targetY = root.parent ? root.parent.height : root.height
-                    root.settleDismissTo(targetY, 1200, true)
+                    root.settleSheetTo(root.sheetExitY, 1200, true)
                 }
             }
         }
@@ -713,7 +793,8 @@ Rectangle {
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.top: parent.top
             readonly property bool draggingDown: (gestureArea.pressed && gestureArea.axis === "y")
-                || root.dragDismissY > 1
+                || gestureArea.wheelAxis === "y"
+                || (sheetSpring.running && sheetSpring.closing)
             readonly property bool headerHover: gestureArea.containsMouse && gestureArea.mouseY < 64
             width: draggingDown ? 48 : 36
             height: 4

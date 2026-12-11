@@ -1828,6 +1828,17 @@ ApplicationWindow {
         onWheel: function(wheel) { fullScreenPlayer.routeWheel(wheel) }
     }
 
+    // Dims the page as the full-screen player slides over it (and brightens it as the player is
+    // swiped away), so the player reads as a layer above the app rather than a flat cut.
+    Rectangle {
+        anchors.fill: parent
+        z: 49
+        color: theme.modalScrim
+        opacity: fullScreenPlayer.coverage
+        // Nothing to dim while the player covers the whole window.
+        visible: opacity > 0.002 && fullScreenPlayer.y > 0.5
+    }
+
     FullScreenPlayer {
         id: fullScreenPlayer
         anchors.left: parent.left
@@ -1835,6 +1846,7 @@ ApplicationWindow {
         height: parent.height
         open: window.showFullScreenPlayer
         pullUpDistance: mobileMiniPlayer.visible ? mobileMiniPlayer.pullUpDistance : 0
+        pullUpVelocity: mobileMiniPlayer.visible ? mobileMiniPlayer.pullUpVelocity : 0
         player: player
         theme: theme
         queueState: window.queueState

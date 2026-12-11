@@ -23,6 +23,9 @@ Rectangle {
         enabled: !gestureMouse.pressed
         NumberAnimation { duration: 280; easing.type: Easing.OutCubic }
     }
+    // Upward speed (px/s) of the last pull-up when the fingers let go, so the full player can
+    // carry on rising at that speed.
+    property real pullUpVelocity: 0.0
 
     signal expandRequested()
 
@@ -376,6 +379,7 @@ Rectangle {
                 onReleased: function(mouse) {
                     addSample(mouse.x, mouse.y)
                     var v = velocity()
+                    root.pullUpVelocity = axis === "y" ? Math.max(0, -v.y) : 0
 
                     if (axis === "") {
                         root.expandRequested()
