@@ -75,7 +75,7 @@ Item {
         modal: true
         anchors.centerIn: Overlay.overlay
         standardButtons: Dialog.Ok | Dialog.Cancel
-        width: Math.min(parent ? parent.width - 32 : 360, 380)
+        width: Math.min(Overlay.overlay ? Overlay.overlay.width - 32 : 360, 380)
 
         onOpened: {
             customNameField.text = ""
@@ -118,7 +118,7 @@ Item {
         modal: true
         anchors.centerIn: Overlay.overlay
         standardButtons: Dialog.Ok | Dialog.Cancel
-        width: Math.min(parent ? parent.width - 32 : 360, 380)
+        width: Math.min(Overlay.overlay ? Overlay.overlay.width - 32 : 360, 380)
 
         onOpened: {
             renameProfileField.text = player.activeEqPreset
@@ -149,7 +149,7 @@ Item {
         modal: true
         anchors.centerIn: Overlay.overlay
         standardButtons: Dialog.Yes | Dialog.Cancel
-        width: Math.min(parent ? parent.width - 32 : 360, 380)
+        width: Math.min(Overlay.overlay ? Overlay.overlay.width - 32 : 360, 380)
 
         onAccepted: {
             player.deleteCustomEqProfile(player.activeEqPreset)

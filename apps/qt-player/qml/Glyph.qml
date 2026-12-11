@@ -70,6 +70,8 @@ Item {
         case "more": return "M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0z M18 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0z M4 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0z" // ellipsis
         case "expand": return "M15 3h6v6 M21 3l-7 7 M3 21l7-7 M9 21H3v-6" // maximize-2
         case "chevron-down": return "M6 9l6 6 6-6" // chevron-down
+        case "chevron-left": return "M15 18l-6-6 6-6" // chevron-left
+        case "chevron-right": return "M9 18l6-6-6-6" // chevron-right
         case "plus": return "M5 12h14 M12 5v14" // plus
         case "check": return "M20 6 9 17l-5-5" // check
         case "alert": return "M21.73 18l-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3 M12 9v4 M12 17h.01" // triangle-alert

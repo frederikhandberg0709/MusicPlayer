@@ -49,6 +49,8 @@ ICONS = {
     "more": "ellipsis",
     "expand": "maximize-2",
     "chevron-down": "chevron-down",
+    "chevron-left": "chevron-left",
+    "chevron-right": "chevron-right",
     "plus": "plus",
     "check": "check",
     "alert": "triangle-alert",

@@ -66,8 +66,28 @@ ApplicationWindow {
         { label: qsTr("Library"), shortLabel: qsTr("Library"), icon: "library" },
         { label: qsTr("Playlists"), shortLabel: qsTr("Playlists"), icon: "playlists" },
         { label: qsTr("Search"), shortLabel: qsTr("Search"), icon: "search" },
-        { label: qsTr("Equalizer"), shortLabel: qsTr("EQ"), icon: "equalizer" }
+        { label: qsTr("Settings"), shortLabel: qsTr("Settings"), icon: "settings" }
     ]
+    readonly property int settingsTab: 3
+
+    // Nav-bar / sidebar tap. Tapping Settings while already on it pops back
+    // to the settings list (from the Equalizer sub-page).
+    function selectTab(index) {
+        window.showFullScreenPlayer = false
+        if (index === window.settingsTab && window.activeTab === window.settingsTab)
+            settingsView.page = ""
+        window.activeTab = index
+    }
+    function openSettings() {
+        window.showFullScreenPlayer = false
+        settingsView.page = ""
+        window.activeTab = window.settingsTab
+    }
+    function openEqualizer() {
+        window.showFullScreenPlayer = false
+        settingsView.page = "equalizer"
+        window.activeTab = window.settingsTab
+    }
     readonly property var themeOptions: [
         { key: "dark", label: qsTr("Dark") },
         { key: "light", label: qsTr("Light") },
@@ -285,17 +305,6 @@ ApplicationWindow {
         theme: theme
     }
 
-    SettingsDialog {
-        id: settingsDialog
-        player: player
-        theme: theme
-        foldersModel: window.foldersModel
-        themeOptions: window.themeOptions
-        onRequestAddFolder: folderDialog.open()
-        onRequestOpenFile: fileDialog.open()
-        onRequestOpenShortcuts: shortcutsDialog.open()
-    }
-
     // Native macOS system menu bar
     Loader {
         id: nativeMenuBarLoader
@@ -312,7 +321,7 @@ ApplicationWindow {
                         text: qsTr("Settings...")
                         role: Platform.MenuItem.PreferencesRole
                         shortcut: StandardKey.Preferences
-                        onTriggered: settingsDialog.open()
+                        onTriggered: window.openSettings()
                     }
 
                     Platform.MenuItem {
@@ -369,11 +378,18 @@ ApplicationWindow {
                     }
 
                     Platform.MenuItem {
-                        text: qsTr("Equalizer")
+                        text: qsTr("Settings")
                         shortcut: "Ctrl+4"
                         checkable: true
-                        checked: window.activeTab === 3
-                        onTriggered: { window.showFullScreenPlayer = false; window.activeTab = 3 }
+                        checked: window.activeTab === window.settingsTab && settingsView.page === ""
+                        onTriggered: window.openSettings()
+                    }
+
+                    Platform.MenuItem {
+                        text: qsTr("Equalizer")
+                        checkable: true
+                        checked: window.activeTab === window.settingsTab && settingsView.page === "equalizer"
+                        onTriggered: window.openEqualizer()
                     }
 
                     Platform.MenuSeparator {}
@@ -471,7 +487,7 @@ ApplicationWindow {
 
             MenuItem {
                 text: qsTr("Settings...")
-                onTriggered: settingsDialog.open()
+                onTriggered: window.openSettings()
             }
         }
 
@@ -617,7 +633,7 @@ ApplicationWindow {
     Shortcut {
         sequences: [StandardKey.Preferences]
         enabled: !window.useNativeMenuBar
-        onActivated: settingsDialog.open()
+        onActivated: window.openSettings()
     }
     Shortcut {
         sequences: [StandardKey.Open]
@@ -714,7 +730,7 @@ ApplicationWindow {
     Shortcut {
         sequence: "Ctrl+4"
         enabled: !window.useNativeMenuBar
-        onActivated: { window.showFullScreenPlayer = false; window.activeTab = 3 }
+        onActivated: window.openSettings()
     }
     Shortcut {
         sequence: "Ctrl+Shift+T"
@@ -869,7 +885,7 @@ ApplicationWindow {
                             icon: modelData.icon
                             label: modelData.label
                             selected: window.activeTab === index
-                            onClicked: window.activeTab = index
+                            onClicked: window.selectTab(index)
                         }
                     }
 
@@ -939,7 +955,7 @@ ApplicationWindow {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: { window.showFullScreenPlayer = false; window.activeTab = 3 }
+                                onClicked: window.openEqualizer()
                             }
                         }
                     }
@@ -958,69 +974,6 @@ ApplicationWindow {
                     anchors.topMargin: window.isCompact ? 12 : 26
                     anchors.bottomMargin: window.isCompact ? 8 : 12
                     spacing: 14
-
-                    // Header row
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 2
-
-                            Label {
-                                text: window.navItems[window.activeTab].label
-                                color: theme.textPrimary
-                                font.pixelSize: window.isCompact ? 22 : 30
-                                font.weight: Font.Bold
-                                font.letterSpacing: -0.6
-                                Accessible.role: Accessible.Heading
-                            }
-
-                            Label {
-                                visible: window.activeTab === 0
-                                text: player.libraryScanning
-                                      ? (player.libraryScanTotal > 0
-                                         ? qsTr("Scanning (%1 / %2 files) • %3 songs • %4 albums • %5 artists")
-                                               .arg(player.libraryScanProcessed)
-                                               .arg(player.libraryScanTotal)
-                                               .arg(player.libraryTrackCount)
-                                               .arg(player.libraryAlbumCount)
-                                               .arg(player.libraryArtistCount)
-                                         : qsTr("Scanning watched folders in background..."))
-                                      : qsTr("%1 songs · %2 albums · %3 artists")
-                                            .arg(player.libraryTrackCount)
-                                            .arg(player.libraryAlbumCount)
-                                            .arg(player.libraryArtistCount)
-                                color: player.libraryScanning ? theme.accentBright : theme.textMuted
-                                font.pixelSize: 13
-                                font.weight: Font.Medium
-                            }
-                        }
-
-                        IconButton {
-                            visible: window.isCompact
-                            theme: theme
-                            size: 40
-                            icon: "queue"
-                            text: player.queueCount > 0 ? "" + player.queueCount : ""
-                            active: window.showQueuePanel
-                            tooltip: qsTr("Open playback queue")
-                            onClicked: {
-                                window.showQueuePanel = !window.showQueuePanel
-                                if (window.showQueuePanel) window.refreshQueueState()
-                            }
-                        }
-
-                        IconButton {
-                            visible: window.isCompact
-                            theme: theme
-                            size: 40
-                            icon: "settings"
-                            tooltip: qsTr("Settings")
-                            onClicked: settingsDialog.open()
-                        }
-                    }
 
                     // Inline error banner
                     Rectangle {
@@ -1078,6 +1031,22 @@ ApplicationWindow {
                             }
 
                             Item { Layout.fillWidth: true }
+
+                            // Scan progress (only while scanning). Library counts live in
+                            // Settings → Library & Files.
+                            Label {
+                                visible: player.libraryScanning
+                                Layout.minimumWidth: 0
+                                Layout.rightMargin: 4
+                                elide: Text.ElideRight
+                                text: player.libraryScanTotal > 0
+                                      ? qsTr("Scanning %1 / %2").arg(player.libraryScanProcessed).arg(player.libraryScanTotal)
+                                      : qsTr("Scanning…")
+                                color: theme.accentBright
+                                font.pixelSize: 12
+                                font.weight: Font.Medium
+                                font.features: { "tnum": 1 }
+                            }
 
                             Rectangle {
                                 visible: window.selectedArtistFilter.length > 0 || window.selectedAlbumFilter.length > 0
@@ -1460,15 +1429,20 @@ ApplicationWindow {
                         }
                     }
 
-                    // Interactive 10-Band Equalizer & Real-Time DSP Tab
-                    EqualizerView {
-                        id: equalizerView
-                        visible: window.activeTab === 3
+                    // Settings Tab (includes the Equalizer sub-page)
+                    SettingsView {
+                        id: settingsView
+                        visible: window.activeTab === window.settingsTab
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         player: player
                         theme: theme
                         isCompact: window.isCompact
+                        foldersModel: window.foldersModel
+                        themeOptions: window.themeOptions
+                        onRequestAddFolder: folderDialog.open()
+                        onRequestOpenFile: fileDialog.open()
+                        onRequestOpenShortcuts: shortcutsDialog.open()
                     }
                 }
             }
@@ -1802,7 +1776,7 @@ ApplicationWindow {
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: window.activeTab = index
+                            onClicked: window.selectTab(index)
                         }
                     }
                 }
@@ -1856,9 +1830,7 @@ ApplicationWindow {
             window.showQueuePanel = true
             window.refreshQueueState()
         }
-        onOpenEqualizerRequested: {
-            window.activeTab = 3
-        }
+        onOpenEqualizerRequested: window.openEqualizer()
     }
 
     // Compact / mobile overlay drawer for interactive Playback Queue

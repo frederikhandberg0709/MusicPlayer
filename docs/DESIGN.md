@@ -77,7 +77,7 @@ Prefer these over stock `Button` / `ToolButton`: the default macOS style does no
 ## Motion
 
 - Durations: 120 ms (hover / press), 220 ms (state change), 400 ms+ (backdrop crossfades).
-- Easing: `Easing.OutCubic` for most motion; `Easing.OutBack` for playful pops (press release, tab highlight).
+- Easing: `Easing.OutCubic` for most motion; `Easing.OutBack` for playful pops (press release). Sliding highlights (segmented tabs) use `Easing.OutQuart` with no overshoot.
 - Press feedback: scale to ~0.92, then spring back.
 - Never animate layout during scrolling of large lists.
 
@@ -85,12 +85,12 @@ Prefer these over stock `Button` / `ToolButton`: the default macOS style does no
 
 ```
 ┌───────────────┬──────────────────────────────────────────┐
-│ MusicPlayer   │ Library                                   │
-│ ◉ Library     │ 782 songs · 644 albums · 516 artists      │
-│ ○ Playlists   │ (Songs | Albums | Artists)                │
-│ ○ Search      │ ─────────────────────────────────────────  │
-│ ○ Equalizer   │  # TITLE            ARTIST   ALBUM   FMT T │
-│               │  ...                                      │
+│ MusicPlayer   │ (Songs | Albums | Artists)                │
+│ ◉ Library     │ ─────────────────────────────────────────  │
+│ ○ Playlists   │  # TITLE            ARTIST   ALBUM   FMT T │
+│ ○ Search      │  ...                                      │
+│ ○ Settings    │                                           │
+│               │                                           │
 │ ┌───────────┐ │                                           │
 │ │  BIG ART  │ │                                           │
 │ │  (glow)   │ │                                           │
@@ -106,6 +106,8 @@ Prefer these over stock `Button` / `ToolButton`: the default macOS style does no
 
 - The sidebar's bottom is the **Now Playing card**: big square art, then title, artist and album below it.
 - The transport bar puts playback controls in the center, track format and speed on the left, and queue and volume on the right.
+- No page title header: the selected sidebar / bottom-bar item already names the page. Library counts live in Settings → Library & Files; the Library sub-tab row only shows scan progress while scanning.
+- The Equalizer is a sub-page of Settings (also reachable from the sidebar EQ chip and the full-screen player).
 - Compact / mobile (`width < 720`) keeps the bottom tab bar and mini player; apply the same tokens and components there.
 
 ## Accessibility
