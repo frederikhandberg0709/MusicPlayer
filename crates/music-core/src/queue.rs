@@ -15,6 +15,14 @@ pub enum ShuffleMode {
     Smart,
 }
 
+/// The two editable parts of the queue panel: the user's Up Next queue and the
+/// tracks that follow from the active source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueSection {
+    UpNext,
+    Upcoming,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum RepeatMode {
     #[default]
@@ -77,6 +85,9 @@ pub struct PlaybackQueue {
     up_next: VecDeque<Uuid>,
     source_order: Vec<Uuid>,
     upcoming_deck: VecDeque<Uuid>,
+    /// Set once the user rearranges the upcoming source tracks: `upcoming_deck` then holds
+    /// the exact order to play (in every shuffle mode) until it runs out.
+    manual_upcoming: bool,
     played_in_cycle: HashSet<Uuid>,
     history: Vec<Uuid>,
     history_index: Option<usize>,
@@ -107,6 +118,7 @@ impl PlaybackQueue {
             up_next: VecDeque::new(),
             source_order: Vec::new(),
             upcoming_deck: VecDeque::new(),
+            manual_upcoming: false,
             played_in_cycle: HashSet::new(),
             history: Vec::new(),
             history_index: None,
@@ -121,6 +133,7 @@ impl PlaybackQueue {
         if self.shuffle != mode {
             self.shuffle = mode;
             self.upcoming_deck.clear();
+            self.manual_upcoming = false;
             // Truncate any stale forward history from the previous shuffle mode.
             self.truncate_forward_history();
             self.played_in_cycle.clear();
@@ -163,6 +176,7 @@ impl PlaybackQueue {
     pub fn set_source_tracks_at(&mut self, track_ids: Vec<Uuid>, start_index: usize) {
         self.source_order = track_ids;
         self.upcoming_deck.clear();
+        self.manual_upcoming = false;
         self.played_in_cycle.clear();
         self.history.clear();
         self.history_index = None;
@@ -219,6 +233,65 @@ impl PlaybackQueue {
         self.up_next.clear();
     }
 
+    /// Moves one track within or between Up Next and the upcoming source tracks.
+    /// `from_index` indexes the `from` section; `to_index` is the position the track takes
+    /// in the `to` section once it has been removed from where it was. Upcoming indices are
+    /// those of `preview_upcoming`. Rearranging the upcoming tracks freezes their order, so
+    /// playback follows it exactly from then on.
+    pub fn move_item(
+        &mut self,
+        library: &[Track],
+        from: QueueSection,
+        from_index: usize,
+        to: QueueSection,
+        to_index: usize,
+    ) -> bool {
+        match (from, to) {
+            (QueueSection::UpNext, QueueSection::UpNext) => {
+                self.reorder_queue(from_index, to_index)
+            }
+            (QueueSection::UpNext, QueueSection::Upcoming) => {
+                let Some(id) = self.up_next.remove(from_index) else {
+                    return false;
+                };
+                self.materialize_upcoming(library);
+                let at = to_index.min(self.upcoming_deck.len());
+                self.upcoming_deck.insert(at, id);
+                true
+            }
+            (QueueSection::Upcoming, QueueSection::UpNext) => {
+                self.materialize_upcoming(library);
+                let Some(id) = self.upcoming_deck.remove(from_index) else {
+                    return false;
+                };
+                // It plays from Up Next now; don't let a fresh shuffle deck deal it again.
+                self.played_in_cycle.insert(id);
+                let at = to_index.min(self.up_next.len());
+                self.up_next.insert(at, id);
+                true
+            }
+            (QueueSection::Upcoming, QueueSection::Upcoming) => {
+                self.materialize_upcoming(library);
+                if from_index >= self.upcoming_deck.len() || to_index >= self.upcoming_deck.len() {
+                    return false;
+                }
+                if let Some(id) = self.upcoming_deck.remove(from_index) {
+                    self.upcoming_deck.insert(to_index, id);
+                }
+                true
+            }
+        }
+    }
+
+    /// Freezes the upcoming preview (forward history included) into `upcoming_deck`, so
+    /// the exact order the user sees can be edited and is what plays.
+    fn materialize_upcoming(&mut self, library: &[Track]) {
+        let order = self.preview_upcoming(library, usize::MAX);
+        self.truncate_forward_history();
+        self.upcoming_deck = order.into();
+        self.manual_upcoming = true;
+    }
+
     /// Removes the item at `index` in Up Next and makes it the current track immediately.
     pub fn jump_to_queue_index(&mut self, index: usize) -> Option<Uuid> {
         let track_id = self.up_next.remove(index)?;
@@ -257,6 +330,15 @@ impl PlaybackQueue {
         if let Some(idx) = self.history_index {
             if idx + 1 < self.history.len() {
                 return true;
+            }
+        }
+        if self.manual_upcoming {
+            if !self.upcoming_deck.is_empty() {
+                return true;
+            }
+            // An arranged order that ran out ends playback unless it wraps (see advance_inner).
+            if self.shuffle == ShuffleMode::Off {
+                return self.repeat != RepeatMode::Off && !self.source_order.is_empty();
             }
         }
         if self.source_order.is_empty() {
@@ -344,13 +426,39 @@ impl PlaybackQueue {
             }
         }
 
+        let allow_wrap = self.repeat == RepeatMode::All
+            || (manual_skip && self.repeat == RepeatMode::One);
+
+        // 3. A user-arranged upcoming order plays exactly as shown.
+        if self.manual_upcoming {
+            if let Some(id) = self.upcoming_deck.pop_front() {
+                self.played_in_cycle.insert(id);
+                self.push_history(id);
+                return Some(id);
+            }
+            // It has run out: carry on as if the source had reached its end.
+            self.manual_upcoming = false;
+            if self.shuffle == ShuffleMode::Off {
+                let next_id = if allow_wrap {
+                    self.source_order.first().copied()
+                } else {
+                    None
+                };
+                match next_id {
+                    Some(id) => {
+                        self.played_in_cycle.insert(id);
+                        self.push_history(id);
+                    }
+                    None => self.current = None,
+                }
+                return next_id;
+            }
+        }
+
         if self.source_order.is_empty() {
             self.current = None;
             return None;
         }
-
-        let allow_wrap = self.repeat == RepeatMode::All
-            || (manual_skip && self.repeat == RepeatMode::One);
 
         let next_id = match self.shuffle {
             ShuffleMode::Off => {
@@ -384,7 +492,7 @@ impl PlaybackQueue {
     /// Returns a preview of upcoming source tracks (after `up_next`), generating the current
     /// shuffle deck if needed so the preview matches the exact playback order.
     pub fn preview_upcoming(&mut self, library: &[Track], limit: usize) -> Vec<Uuid> {
-        if limit == 0 || self.source_order.is_empty() {
+        if limit == 0 || (self.source_order.is_empty() && !self.manual_upcoming) {
             return Vec::new();
         }
 
@@ -398,6 +506,11 @@ impl PlaybackQueue {
                 }
                 preview.push(id);
             }
+        }
+
+        if self.manual_upcoming {
+            preview.extend(self.upcoming_deck.iter().take(limit - preview.len()));
+            return preview;
         }
 
         match self.shuffle {
@@ -765,5 +878,105 @@ mod tests {
         assert_eq!(q.up_next().len(), 1);
         q.clear_queue();
         assert!(q.up_next().is_empty());
+    }
+
+    fn numbered_tracks(n: usize) -> Vec<Track> {
+        (0..n)
+            .map(|i| {
+                Track::new(
+                    format!("{i}.mp3"),
+                    format!("Song {i}"),
+                    format!("Artist {i}"),
+                    "Alb",
+                    180,
+                    AudioFormat::Mp3,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn moving_between_up_next_and_upcoming_changes_play_order() {
+        let lib = numbered_tracks(5);
+        let ids: Vec<Uuid> = lib.iter().map(|t| t.id).collect();
+        let mut q = PlaybackQueue::with_seed(3);
+        q.set_source_tracks(ids.clone()); // current 0, upcoming [1, 2, 3, 4]
+
+        // Pull track 3 up into Up Next.
+        assert!(q.move_item(&lib, QueueSection::Upcoming, 2, QueueSection::UpNext, 0));
+        assert_eq!(q.up_next().iter().copied().collect::<Vec<_>>(), vec![ids[3]]);
+        assert_eq!(q.preview_upcoming(&lib, 10), vec![ids[1], ids[2], ids[4]]);
+
+        // Reorder the source tracks: 4 first.
+        assert!(q.move_item(&lib, QueueSection::Upcoming, 2, QueueSection::Upcoming, 0));
+        assert_eq!(q.preview_upcoming(&lib, 10), vec![ids[4], ids[1], ids[2]]);
+
+        // Push track 3 back down, between 4 and 1.
+        assert!(q.move_item(&lib, QueueSection::UpNext, 0, QueueSection::Upcoming, 1));
+        assert!(q.up_next().is_empty());
+        assert_eq!(q.preview_upcoming(&lib, 10), vec![ids[4], ids[3], ids[1], ids[2]]);
+
+        let mut played = Vec::new();
+        while let Some(id) = q.advance(&lib) {
+            played.push(id);
+        }
+        assert_eq!(played, vec![ids[4], ids[3], ids[1], ids[2]]);
+    }
+
+    #[test]
+    fn arranged_order_wraps_to_source_start_with_repeat_all() {
+        let lib = numbered_tracks(3);
+        let ids: Vec<Uuid> = lib.iter().map(|t| t.id).collect();
+        let mut q = PlaybackQueue::with_seed(3);
+        q.set_source_tracks(ids.clone());
+        assert!(q.move_item(&lib, QueueSection::Upcoming, 1, QueueSection::Upcoming, 0));
+        assert_eq!(q.preview_upcoming(&lib, 10), vec![ids[2], ids[1]]);
+
+        assert_eq!(q.advance(&lib), Some(ids[2]));
+        assert_eq!(q.advance(&lib), Some(ids[1]));
+        assert!(!q.can_go_next());
+        q.set_repeat(RepeatMode::All);
+        assert!(q.can_go_next());
+        assert_eq!(q.advance(&lib), Some(ids[0]));
+        assert_eq!(q.advance(&lib), Some(ids[1]));
+    }
+
+    #[test]
+    fn shuffled_track_moved_to_up_next_is_not_dealt_again() {
+        let lib = numbered_tracks(6);
+        let ids: Vec<Uuid> = lib.iter().map(|t| t.id).collect();
+        let mut q = PlaybackQueue::with_seed(11);
+        q.set_shuffle(ShuffleMode::Random);
+        q.set_source_tracks(ids.clone());
+
+        let preview = q.preview_upcoming(&lib, 10);
+        let pulled = preview[3];
+        assert!(q.move_item(&lib, QueueSection::Upcoming, 3, QueueSection::UpNext, 0));
+
+        let mut played = vec![q.current().unwrap()];
+        while let Some(id) = q.advance(&lib) {
+            played.push(id);
+        }
+        assert_eq!(played[1], pulled);
+        assert_eq!(played.len(), ids.len());
+        assert_eq!(played.iter().collect::<HashSet<_>>().len(), ids.len());
+    }
+
+    #[test]
+    fn editing_after_stepping_back_keeps_forward_history_in_order() {
+        let lib = numbered_tracks(4);
+        let ids: Vec<Uuid> = lib.iter().map(|t| t.id).collect();
+        let mut q = PlaybackQueue::with_seed(5);
+        q.set_source_tracks(ids.clone());
+        q.skip_next(&lib);
+        q.skip_next(&lib); // current 2
+        q.previous(); // current 1, forward history [2]
+        assert_eq!(q.preview_upcoming(&lib, 10), vec![ids[2], ids[3]]);
+
+        assert!(q.move_item(&lib, QueueSection::Upcoming, 1, QueueSection::Upcoming, 0));
+        assert_eq!(q.preview_upcoming(&lib, 10), vec![ids[3], ids[2]]);
+        assert_eq!(q.advance(&lib), Some(ids[3]));
+        assert_eq!(q.advance(&lib), Some(ids[2]));
+        assert_eq!(q.advance(&lib), None);
     }
 }

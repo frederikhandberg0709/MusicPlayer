@@ -27,6 +27,11 @@ Item {
 
     signal moveRequested(int from, int to)
 
+    // The ghost is positioned in content coordinates, like the rows. A child declared inside
+    // a ListView stays a child of the view itself, so move it into the content item;
+    // otherwise it drifts from the pointer by contentY (e.g. the height of a list header).
+    Component.onCompleted: ghost.parent = view.contentItem
+
     property real _slotY: 0        // content y of the dragged row's original slot
     property real _grabY: 0        // where the row was grabbed, from its top
     property real _pointerY: 0     // pointer y in view coordinates

@@ -38,7 +38,7 @@ pub use media_controls::{
     MediaPlaybackStatus, MediaSessionCoordinator, NoopMediaControlsBackend,
 };
 pub use playlist::{Playlist, PlaylistTrackRef};
-pub use queue::{PlaybackQueue, RepeatMode, ShuffleMode};
+pub use queue::{PlaybackQueue, QueueSection, RepeatMode, ShuffleMode};
 pub use search::{IndexedSearchResults, SearchFilter, SearchIndex, SearchResults, search_library};
 pub use theme::ThemeMode;
 pub use track::{AudioFormat, Track, TrackFingerprint};

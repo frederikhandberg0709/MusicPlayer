@@ -74,6 +74,33 @@ Rectangle {
         }
     }
 
+    readonly property var upNextItems: queueState.upNext || []
+    readonly property var upcomingItems: queueState.upcoming || []
+
+    // One flat list: Up Next rows, the "Next From Source" divider, then the source rows.
+    readonly property var rows: {
+        var result = []
+        for (var i = 0; i < upNextItems.length; i++)
+            result.push({ kind: "track", section: 0, index: i, track: upNextItems[i] })
+        result.push({ kind: "divider", section: -1, index: -1, track: null })
+        for (var j = 0; j < upcomingItems.length; j++)
+            result.push({ kind: "track", section: 1, index: j, track: upcomingItems[j] })
+        return result
+    }
+
+    // `from`/`to` are flat row indices (remove-then-insert). Whichever side of the divider
+    // the row lands on is the section it moves to.
+    function commitMove(from, to) {
+        var divider = upNextItems.length
+        var fromUpNext = from < divider
+        var fromIndex = fromUpNext ? from : from - divider - 1
+        // Where the divider sits once the dragged row has been taken out
+        var dividerAfter = fromUpNext ? divider - 1 : divider
+        var toUpNext = to <= dividerAfter
+        var toIndex = toUpNext ? to : to - dividerAfter - 1
+        player.moveQueueItem(fromUpNext ? 0 : 1, fromIndex, toUpNext ? 0 : 1, toIndex)
+    }
+
     function openUpNextMenu(idx, track, sourceItem, x, y) {
         if (!track)
             return
@@ -231,125 +258,153 @@ Rectangle {
             }
         }
 
-        // Now Playing summary
-        Label {
-            text: qsTr("Now Playing")
-            color: root.theme.textSecondary
-            font.pixelSize: 11
-            font.weight: Font.DemiBold
-        }
-
-        Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: 54
-            radius: 8
-            color: root.theme.navSelected
-            border.color: root.theme.borderAccent
-            border.width: 1
-
-            RowLayout {
-                anchors.fill: parent
-                anchors.margins: 8
-                spacing: 8
-
-                Rectangle {
-                    Layout.preferredWidth: 36
-                    Layout.preferredHeight: 36
-                    radius: 5
-                    color: root.theme.bgArtwork
-                    clip: true
-
-                    Image {
-                        anchors.fill: parent
-                        source: player.currentArtworkUrl || ""
-                        fillMode: Image.PreserveAspectCrop
-                        asynchronous: true
-                        cache: true
-                        visible: status === Image.Ready
-                    }
-
-                    Label {
-                        anchors.centerIn: parent
-                        visible: !player.currentArtworkUrl || player.currentArtworkUrl.length === 0
-                        text: "♪"
-                        color: root.theme.accentBright
-                        font.pixelSize: 16
-                        Accessible.ignored: true
-                    }
-                }
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 1
-
-                    Label {
-                        Layout.fillWidth: true
-                        text: player.hasTrack ? player.currentTitle : qsTr("Nothing Playing")
-                        color: root.theme.textPrimary
-                        font.pixelSize: 13
-                        font.weight: Font.DemiBold
-                        elide: Text.ElideRight
-                    }
-
-                    Label {
-                        Layout.fillWidth: true
-                        text: player.hasTrack ? player.currentArtist : qsTr("Pick any track to begin")
-                        color: root.theme.textAccent
-                        font.pixelSize: 11
-                        elide: Text.ElideRight
-                    }
-                }
-            }
-        }
-
-        // Interactive Up Next Queue
-        RowLayout {
-            Layout.fillWidth: true
-            Label {
-                text: qsTr("Up Next (%1)").arg((root.queueState.upNext || []).length)
-                color: root.theme.textSecondary
-                font.pixelSize: 11
-                font.weight: Font.DemiBold
-                Layout.fillWidth: true
-            }
-            Label {
-                text: qsTr("Priority queue")
-                color: root.theme.accentBright
-                font.pixelSize: 11
-            }
-        }
-
-        Label {
-            visible: (root.queueState.upNext || []).length === 0
-            Layout.fillWidth: true
-            text: qsTr("Queue is empty. Right-click any track to \"Play Next\" or \"Add to Up Next Queue\" without changing your playlist.")
-            color: root.theme.textMuted
-            font.pixelSize: 12
-            wrapMode: Text.Wrap
-        }
-
+        // Everything below the title scrolls as one list: Now Playing and the Up Next
+        // heading ride in the header, then the Up Next rows, a "Next From Source"
+        // divider row and the upcoming source rows. Every row is the same height, so a
+        // row can be dragged anywhere: the divider slides aside like any other row and
+        // which side of it the row lands on decides its section.
         ListView {
-            id: upNextList
-            visible: (root.queueState.upNext || []).length > 0
+            id: queueList
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(contentHeight, 240)
+            Layout.fillHeight: true
             clip: true
             spacing: 4
-            model: root.queueState.upNext || []
+            model: root.rows
             boundsBehavior: Flickable.StopAtBounds
-            Component.onCompleted: ScrollPhysics.installOverscrollFilter(upNextList)
+            Component.onCompleted: ScrollPhysics.installOverscrollFilter(queueList)
             ScrollBar.vertical: OverlayScrollBar {
-                policy: upNextList.contentHeight + upNextList.topMargin + upNextList.bottomMargin > upNextList.height + 0.5
+                policy: queueList.contentHeight + queueList.topMargin + queueList.bottomMargin > queueList.height + 0.5
                     ? ScrollBar.AsNeeded
                     : ScrollBar.AlwaysOff
             }
 
             ListReorder {
                 id: queueReorder
-                view: upNextList
+                view: queueList
                 ghost: queueDragGhost
                 rowHeight: 48
-                onMoveRequested: function(from, to) { player.reorderQueue(from, to) }
+                onMoveRequested: function(from, to) { root.commitMove(from, to) }
+            }
+
+            header: ColumnLayout {
+                width: ListView.view.width
+                spacing: 10
+
+                Label {
+                    text: qsTr("Now Playing")
+                    color: root.theme.textSecondary
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: 54
+                    radius: 8
+                    color: root.theme.navSelected
+                    border.color: root.theme.borderAccent
+                    border.width: 1
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 8
+
+                        Rectangle {
+                            Layout.preferredWidth: 36
+                            Layout.preferredHeight: 36
+                            radius: 5
+                            color: root.theme.bgArtwork
+                            clip: true
+
+                            Image {
+                                anchors.fill: parent
+                                source: player.currentArtworkUrl || ""
+                                fillMode: Image.PreserveAspectCrop
+                                asynchronous: true
+                                cache: true
+                                visible: status === Image.Ready
+                            }
+
+                            Label {
+                                anchors.centerIn: parent
+                                visible: !player.currentArtworkUrl || player.currentArtworkUrl.length === 0
+                                text: "♪"
+                                color: root.theme.accentBright
+                                font.pixelSize: 16
+                                Accessible.ignored: true
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 1
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: player.hasTrack ? player.currentTitle : qsTr("Nothing Playing")
+                                color: root.theme.textPrimary
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideRight
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: player.hasTrack ? player.currentArtist : qsTr("Pick any track to begin")
+                                color: root.theme.textAccent
+                                font.pixelSize: 11
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 4
+                    Label {
+                        text: qsTr("Up Next (%1)").arg(root.upNextItems.length)
+                        color: root.theme.textSecondary
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                        Layout.fillWidth: true
+                    }
+                    Label {
+                        text: qsTr("Priority queue")
+                        color: root.theme.accentBright
+                        font.pixelSize: 11
+                    }
+                }
+
+                Label {
+                    visible: root.upNextItems.length === 0
+                    Layout.fillWidth: true
+                    text: qsTr("Queue is empty")
+                    color: root.theme.textMuted
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+
+                // Spacer: the column's spacing above it becomes the gap before the first row
+                Item { Layout.preferredHeight: 0 }
+            }
+
+            footer: Item {
+                width: ListView.view.width
+                height: root.upcomingItems.length === 0 ? footerHint.implicitHeight + 8 : 12
+
+                Label {
+                    id: footerHint
+                    visible: root.upcomingItems.length === 0
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    text: qsTr("Nothing else from the current source.")
+                    color: root.theme.textMuted
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
             }
 
             delegate: Item {
@@ -359,16 +414,30 @@ Rectangle {
                 width: ListView.view.width
                 height: queueReorder.rowHeight
 
+                readonly property bool isDivider: modelData.kind === "divider"
+                readonly property bool isUpNext: modelData.section === 0
                 readonly property bool isDragging: queueReorder.from === index
-                readonly property bool isContextTarget: upNextContextMenu.opened && upNextContextMenu.contextIndex === index
+                readonly property bool isContextTarget: !isDivider && (isUpNext
+                    ? upNextContextMenu.opened && upNextContextMenu.contextIndex === modelData.index
+                    : upcomingContextMenu.opened && upcomingContextMenu.contextIndex === modelData.index)
                 readonly property int slotShift: queueReorder.shiftFor(index)
+
+                function openMenu(sourceItem, x, y) {
+                    if (isUpNext)
+                        root.openUpNextMenu(modelData.index, modelData.track, sourceItem, x, y)
+                    else
+                        root.openUpcomingMenu(modelData.index, modelData.track, sourceItem, x, y)
+                }
 
                 MouseArea {
                     id: qMouse
                     anchors.fill: parent
+                    enabled: !qRow.isDivider
                     hoverEnabled: true
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
-                    cursorShape: qRow.isDragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+                    cursorShape: qRow.isDragging ? Qt.ClosedHandCursor
+                               : qRow.isUpNext ? Qt.PointingHandCursor
+                               : Qt.OpenHandCursor
 
                     property real pressY: 0
                     property bool canDrag: false
@@ -377,7 +446,7 @@ Rectangle {
                     onPressed: function(mouse) {
                         pressY = mouse.y
                         dragged = false
-                        // Mouse drags reorder the row; touch drags keep scrolling the list.
+                        // Mouse drags move the row; touch drags keep scrolling the list.
                         canDrag = mouse.button === Qt.LeftButton && !queueReorder.active
                             && (mouse.source === undefined || mouse.source === Qt.MouseEventNotSynthesized)
                         preventStealing = canDrag
@@ -385,12 +454,12 @@ Rectangle {
                     onPositionChanged: function(mouse) {
                         if (!pressed || !canDrag)
                             return
-                        var pointerY = mapToItem(upNextList, mouse.x, mouse.y).y
+                        var pointerY = mapToItem(queueList, mouse.x, mouse.y).y
                         if (dragged) {
                             queueReorder.move(pointerY)
                         } else if (Math.abs(mouse.y - pressY) >= Qt.styleHints.startDragDistance) {
                             dragged = true
-                            queueReorder.begin(qRow.index, qRow.modelData, qRow, pressY, pointerY)
+                            queueReorder.begin(qRow.index, qRow.modelData.track, qRow, pressY, pointerY)
                         }
                     }
                     onReleased: if (dragged) queueReorder.end(true)
@@ -398,33 +467,61 @@ Rectangle {
                     onClicked: function(mouse) {
                         if (dragged)
                             return
-                        if (mouse.button === Qt.RightButton) {
-                            root.openUpNextMenu(qRow.index, qRow.modelData, qMouse, mouse.x, mouse.y)
-                        } else {
-                            player.playQueueIndex(qRow.index)
-                        }
+                        if (mouse.button === Qt.RightButton)
+                            qRow.openMenu(qMouse, mouse.x, mouse.y)
+                        else if (qRow.isUpNext)
+                            player.playQueueIndex(qRow.modelData.index)
                     }
                     onPressAndHold: function(mouse) {
-                        if (dragged)
-                            return
-                        root.openUpNextMenu(qRow.index, qRow.modelData, qMouse, mouse.x, mouse.y)
+                        if (!dragged)
+                            qRow.openMenu(qMouse, mouse.x, mouse.y)
                     }
                 }
 
-                QueueTrackRow {
+                Item {
                     width: parent.width
                     height: parent.height
                     y: qRow.slotShift * queueReorder.rowStride
                     Behavior on y { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
                     visible: !qRow.isDragging
-                    theme: root.theme
-                    formatTimeFn: root.formatTimeFn
-                    track: qRow.modelData
-                    highlighted: (qMouse.containsMouse && !queueReorder.active) || qRow.isContextTarget
-                    outlined: qRow.isContextTarget
 
-                    Accessible.role: Accessible.ListItem
-                    Accessible.name: qsTr("Queued track %1: %2 by %3").arg(qRow.index + 1).arg(qRow.modelData.title).arg(qRow.modelData.artist)
+                    // Section heading for the source tracks, sitting at the bottom of its slot
+                    RowLayout {
+                        visible: qRow.isDivider
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: 6
+
+                        Label {
+                            text: qsTr("Next From Source (%1)").arg(root.upcomingItems.length)
+                            color: root.theme.textSecondary
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                            Layout.fillWidth: true
+                            Accessible.role: Accessible.Heading
+                        }
+                        Label {
+                            text: qsTr("Shuffle: %1").arg(player.shuffleMode)
+                            color: root.theme.textMuted
+                            font.pixelSize: 11
+                        }
+                    }
+
+                    QueueTrackRow {
+                        visible: !qRow.isDivider
+                        anchors.fill: parent
+                        theme: root.theme
+                        formatTimeFn: root.formatTimeFn
+                        track: qRow.modelData.track || ({})
+                        highlighted: (qMouse.containsMouse && !queueReorder.active) || qRow.isContextTarget
+                        outlined: qRow.isContextTarget
+
+                        Accessible.role: Accessible.ListItem
+                        Accessible.name: qRow.isDivider ? ""
+                            : (qRow.isUpNext ? qsTr("Queued track %1: %2 by %3") : qsTr("Upcoming track %1: %2 by %3"))
+                                .arg(qRow.modelData.index + 1).arg(qRow.modelData.track.title).arg(qRow.modelData.track.artist)
+                    }
                 }
             }
 
@@ -432,7 +529,7 @@ Rectangle {
             QueueTrackRow {
                 id: queueDragGhost
                 visible: queueReorder.active
-                width: upNextList.width
+                width: queueList.width
                 height: queueReorder.rowHeight
                 z: 100
                 theme: root.theme
@@ -452,102 +549,6 @@ Rectangle {
                     autoPaddingEnabled: true
                     Behavior on shadowOpacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
                     Behavior on shadowVerticalOffset { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
-                }
-            }
-        }
-
-        // Next From Active Source (Playlist / Library)
-        RowLayout {
-            Layout.fillWidth: true
-            Label {
-                text: qsTr("Next From Source (%1)").arg((root.queueState.upcoming || []).length)
-                color: root.theme.textSecondary
-                font.pixelSize: 11
-                font.weight: Font.DemiBold
-                Layout.fillWidth: true
-            }
-            Label {
-                text: qsTr("Shuffle: %1").arg(player.shuffleMode)
-                color: root.theme.textMuted
-                font.pixelSize: 11
-            }
-        }
-
-        ListView {
-            id: upcomingList
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            clip: true
-            spacing: 4
-            model: root.queueState.upcoming || []
-            boundsBehavior: Flickable.StopAtBounds
-            Component.onCompleted: ScrollPhysics.installOverscrollFilter(upcomingList)
-            ScrollBar.vertical: OverlayScrollBar {
-                policy: upcomingList.contentHeight + upcomingList.topMargin + upcomingList.bottomMargin > upcomingList.height + 0.5
-                    ? ScrollBar.AsNeeded
-                    : ScrollBar.AlwaysOff
-            }
-
-            delegate: Rectangle {
-                id: upcomingRow
-                required property int index
-                required property var modelData
-                width: ListView.view.width
-                height: 44
-                radius: 6
-                readonly property bool isContextTarget: upcomingContextMenu.opened && upcomingContextMenu.contextIndex === index
-                color: (upcomingMouse.containsMouse || isContextTarget) ? root.theme.bgHover : "transparent"
-                border.color: root.theme.borderAccent
-                border.width: isContextTarget ? 1 : 0
-
-                MouseArea {
-                    id: upcomingMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    acceptedButtons: Qt.LeftButton | Qt.RightButton
-                    onClicked: function(mouse) {
-                        if (mouse.button === Qt.RightButton) {
-                            root.openUpcomingMenu(upcomingRow.index, modelData, upcomingMouse, mouse.x, mouse.y)
-                        }
-                    }
-                    onPressAndHold: function(mouse) {
-                        root.openUpcomingMenu(upcomingRow.index, modelData, upcomingMouse, mouse.x, mouse.y)
-                    }
-                }
-
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    spacing: 8
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 1
-
-                        Label {
-                            Layout.fillWidth: true
-                            text: modelData.title
-                            color: root.theme.textPrimary
-                            font.pixelSize: 12
-                            elide: Text.ElideRight
-                        }
-
-                        Label {
-                            Layout.fillWidth: true
-                            text: modelData.artist
-                            color: root.theme.textMuted
-                            font.pixelSize: 11
-                            elide: Text.ElideRight
-                        }
-                    }
-
-                    Label {
-                        text: root.formatTimeFn(modelData.durationSecs)
-                        color: root.theme.textMuted
-                        font.pixelSize: 11
-                        font.family: "monospace"
-                    }
                 }
             }
         }

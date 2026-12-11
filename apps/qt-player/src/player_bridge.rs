@@ -11,7 +11,7 @@ use music_core::library::extract_track_metadata;
 use music_core::{
     extract_artwork_accents, ArtworkCache, extract_waveform_peaks, profile_frequency_response_db, AppSettings, AudioEngine, EqProfile,
     EqProfileBank, IndexedTrack, LibraryService, MediaCapabilities, MediaControlEvent,
-    MediaMetadata, MediaPlaybackState, MediaPlaybackStatus, MediaSessionCoordinator, PlaybackQueue,
+    MediaMetadata, MediaPlaybackState, MediaPlaybackStatus, MediaSessionCoordinator, PlaybackQueue, QueueSection,
     PlaybackState, Playlist, RepeatMode, SearchFilter, SearchIndex, ShuffleMode, StoragePaths,
     ThemeMode, Track, TrackAudioInfo, DEFAULT_WAVEFORM_BINS, EQ_MAX_GAIN_DB, EQ_MIN_GAIN_DB,
     TEN_BAND_FREQUENCIES_HZ,
@@ -428,6 +428,18 @@ mod ffi {
         fn reorder_queue(
             self: Pin<&mut PlayerController>,
             from_index: i32,
+            to_index: i32,
+        ) -> bool;
+
+        /// Moves a track within or between Up Next (section 0) and the upcoming source
+        /// tracks (section 1); `to_index` is its position after removal from `from`.
+        #[qinvokable]
+        #[cxx_name = "moveQueueItem"]
+        fn move_queue_item(
+            self: Pin<&mut PlayerController>,
+            from_section: i32,
+            from_index: i32,
+            to_section: i32,
             to_index: i32,
         ) -> bool;
 
@@ -1806,6 +1818,38 @@ impl ffi::PlayerController {
             self.as_mut().notify_queue_changed();
         }
         ok
+    }
+
+    fn move_queue_item(
+        mut self: Pin<&mut Self>,
+        from_section: i32,
+        from_index: i32,
+        to_section: i32,
+        to_index: i32,
+    ) -> bool {
+        let section = |value: i32| match value {
+            0 => Some(QueueSection::UpNext),
+            1 => Some(QueueSection::Upcoming),
+            _ => None,
+        };
+        let (Some(from), Some(to)) = (section(from_section), section(to_section)) else {
+            return false;
+        };
+        if from_index < 0 || to_index < 0 {
+            return false;
+        }
+        let domain_tracks = self.domain_tracks();
+        let moved = self.as_mut().rust_mut().queue.move_item(
+            &domain_tracks,
+            from,
+            from_index as usize,
+            to,
+            to_index as usize,
+        );
+        if moved {
+            self.as_mut().notify_queue_changed();
+        }
+        moved
     }
 
     fn clear_queue(mut self: Pin<&mut Self>) {
