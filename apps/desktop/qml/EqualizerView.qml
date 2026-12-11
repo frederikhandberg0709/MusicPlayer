@@ -630,14 +630,6 @@ Item {
                     }
                 }
             }
-
-            Label {
-                Layout.fillWidth: true
-                text: qsTr("Tip: Drag sliders while music is playing for smooth, click-free real-time EQ updates. Click any band dB readout to reset it to 0.0 dB.")
-                color: root.theme.textMuted
-                font.pixelSize: 12
-                wrapMode: Text.Wrap
-            }
         }
     }
 }
