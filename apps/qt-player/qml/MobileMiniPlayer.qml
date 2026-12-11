@@ -26,7 +26,7 @@ Rectangle {
 
     Accessible.role: Accessible.Pane
     Accessible.name: player.hasTrack
-        ? qsTr("Mini player: %1 by %2. Tap or swipe up for full-screen player, swipe left for next track, swipe right for previous track.")
+        ? qsTr("Mini player: %1 by %2. Tap or swipe up for full-screen player, swipe left for previous track, swipe right for next track.")
             .arg(player.currentTitle)
             .arg(player.currentArtist)
         : qsTr("Mini player: no track loaded")
@@ -69,7 +69,7 @@ Rectangle {
 
         Label {
             visible: root.swipeOffsetX > 12
-            text: qsTr("⏮ Previous")
+            text: qsTr("Next ⏭")
             color: root.theme.accentBright
             font.pixelSize: 12
             font.weight: Font.DemiBold
@@ -80,7 +80,7 @@ Rectangle {
 
         Label {
             visible: root.swipeOffsetX < -12
-            text: qsTr("Next ⏭")
+            text: qsTr("⏮ Previous")
             color: root.theme.accentBright
             font.pixelSize: 12
             font.weight: Font.DemiBold
@@ -91,16 +91,21 @@ Rectangle {
     RowLayout {
         anchors.fill: parent
         anchors.leftMargin: 12
-        anchors.rightMargin: 8
+        anchors.rightMargin: 12
         anchors.topMargin: 8
         anchors.bottomMargin: 4
         spacing: 10
 
-        // Gesture-enabled track body (swipe left/right to skip, swipe up or tap to expand)
+        // Gesture-enabled track body: tap or swipe up to expand, swipe left for the
+        // previous track, swipe right for the next track.
         Item {
             id: gestureZone
             Layout.fillWidth: true
             Layout.fillHeight: true
+
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("Open full-screen now playing view")
+            Accessible.onPressAction: root.expandRequested()
 
             RowLayout {
                 id: trackInfoRow
@@ -168,6 +173,8 @@ Rectangle {
                 id: gestureMouse
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
+                // Keep the touch once a swipe starts so an ancestor can't steal it.
+                preventStealing: true
 
                 property real startX: 0
                 property real startY: 0
@@ -194,9 +201,9 @@ Rectangle {
                     if (Math.abs(dx) >= Math.abs(dy)) {
                         root.swipeOffsetX = Math.max(-110, Math.min(110, dx))
                         root.swipeOffsetY = 0
-                        if (dx < -root.skipThreshold && player.canGoNext) {
+                        if (dx > root.skipThreshold && player.canGoNext) {
                             root.swipeHint = qsTr("Release for Next Track")
-                        } else if (dx > root.skipThreshold && (player.canGoPrevious || player.hasTrack)) {
+                        } else if (dx < -root.skipThreshold && (player.canGoPrevious || player.hasTrack)) {
                             root.swipeHint = qsTr("Release for Previous Track")
                         } else {
                             root.swipeHint = ""
@@ -219,9 +226,9 @@ Rectangle {
                     if (!dragged) {
                         root.expandRequested()
                     } else if (Math.abs(dx) >= Math.abs(dy)) {
-                        if (dx < -root.skipThreshold && player.canGoNext) {
+                        if (dx > root.skipThreshold && player.canGoNext) {
                             player.nextTrack()
-                        } else if (dx > root.skipThreshold && (player.canGoPrevious || player.hasTrack)) {
+                        } else if (dx < -root.skipThreshold && (player.canGoPrevious || player.hasTrack)) {
                             player.previousTrack()
                         }
                     } else if (dy < -root.pullUpThreshold) {
@@ -253,22 +260,6 @@ Rectangle {
                 ? qsTr("Pause %1").arg(player.currentTitle)
                 : qsTr("Play %1").arg(player.currentTitle)
             onClicked: player.togglePlayback()
-        }
-
-        // Explicit accessible expand button for VoiceOver / TalkBack & keyboard users
-        ToolButton {
-            Layout.preferredWidth: 40
-            Layout.preferredHeight: 44
-            text: "▲"
-            PillToolTip {
-                theme: root.theme
-                hovered: parent.hovered
-                pressed: parent.pressed
-                text: qsTr("Open Full-Screen Player")
-            }
-            Accessible.role: Accessible.Button
-            Accessible.name: qsTr("Open full-screen now playing view")
-            onClicked: root.expandRequested()
         }
     }
 }

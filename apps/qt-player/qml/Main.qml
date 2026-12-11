@@ -1776,17 +1776,6 @@ ApplicationWindow {
                         Accessible.name: modelData.label
                         Accessible.checked: selected
 
-                        // Active top indicator bar
-                        Rectangle {
-                            visible: selected
-                            anchors.top: parent.top
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            width: Math.min(parent.width - 16, 48)
-                            height: 3
-                            radius: 1.5
-                            color: theme.accentBright
-                        }
-
                         ColumnLayout {
                             anchors.centerIn: parent
                             spacing: 2
@@ -1815,6 +1804,23 @@ ApplicationWindow {
                         }
                     }
                 }
+            }
+
+            // Active top indicator bar. It lives on the bar rather than in each tab so it
+            // can slide between tabs. Animating the tab position (not x) keeps it pinned
+            // to its tab while the window resizes.
+            Rectangle {
+                id: mobileTabIndicator
+                readonly property real slotWidth: parent.width / Math.max(1, window.navItems.length)
+                property real position: window.activeTab
+                Behavior on position { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+
+                anchors.top: parent.top
+                x: position * slotWidth + (slotWidth - width) / 2
+                width: Math.min(slotWidth - 16, 48)
+                height: 3
+                radius: 1.5
+                color: theme.accentBright
             }
         }
     }
