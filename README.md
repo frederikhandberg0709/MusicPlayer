@@ -1,22 +1,39 @@
 # MusicPlayer
 
-A lightweight, high-performance, privacy-focused offline music player built for **Desktop** (Windows, macOS, Linux) and **Mobile** (iOS, Android) using **Qt / QML** and **Rust** via **CXX-Qt**.
+A lightweight, high-performance, privacy-focused offline music player built on a shared **Rust** core with strictly separated native frontends:
 
-See [docs/AGENT.md](docs/AGENT.md) for the full project specification, architecture decisions, and roadmap.
+- **Desktop (macOS, Linux, Windows):** Qt / QML (`apps/desktop`)
+- **iOS:** Native UIKit (`apps/ios`)
+- **Android:** Native Jetpack Compose (`apps/android`)
+
+See [docs/architecture.md](docs/architecture.md) and [docs/AGENT.md](docs/AGENT.md) for the full folder layout, ownership boundaries, and roadmap.
 
 ## Workspace layout
 
-- `crates/music-core` — Toolkit-independent Rust backend (tracks, virtual playlists + M3U import/export, 10-band EQ profiles, queue/smart shuffle, and in-memory search). Runs headless tests without Qt.
-- `apps/qt-player` — Qt Quick / QML frontend and CXX-Qt bridge (`Music.Player` QML module) with an adaptive desktop/mobile shell.
-- `docs/AGENT.md` — Project overview, feature specs, playlist storage architecture, and roadmap.
-- `docs/DESIGN.md` — UI design guide: visual direction, blur/glow effects, theme tokens, and shared QML components.
+- `crates/music-core` — Platform-agnostic Rust core (audio decoding, 10-band EQ DSP, SQLite library, virtual playlists + M3U import/export, queue/smart shuffle, instant search, and `AppController`).
+- `crates/music-ffi` — UniFFI facade generating strongly-typed Swift and Kotlin bindings from `music-core`.
+- `apps/desktop` — Desktop-only Qt Quick / QML app (`cxx-qt`).
+- `apps/ios` — Standalone native UIKit Xcode project (`MusicPlayer.xcodeproj`).
+- `apps/android` — Standalone native Jetpack Compose Gradle project.
+- `scripts/` — Build scripts for Apple `MusicFFI.xcframework` + Swift bindings and Android `.so` + Kotlin bindings.
+- `docs/` — Project specs (`AGENT.md`), visual guide (`DESIGN.md`), and architecture (`architecture.md`).
 
 ## Run locally
 
-Requires a current stable Rust toolchain. Running the Qt app also requires a C++ toolchain and Qt 6.5 or later with Qt Quick and Qt Quick Controls. Set `QMAKE` to the Qt 6 `qmake` executable if it is missing from `PATH`.
-
 ```sh
-cargo test                       # Run Rust core tests (no Qt required)
-cargo test --workspace           # Include Qt bridge tests
-cargo run -p music-qt-player     # Launch the Qt/QML app
+# Rust core + UniFFI tests (no Qt required)
+cargo test
+
+# Full workspace tests (including desktop Qt bridge)
+cargo test --workspace
+
+# Launch the Qt/QML desktop app (requires Qt 6.5+)
+cargo run -p music-desktop
+
+# Build Apple XCFramework + Swift bindings and open the UIKit iOS app
+./scripts/build-ffi-apple.sh
+open apps/ios/MusicPlayer.xcodeproj
+
+# Generate Kotlin bindings (+ Android .so libraries when cargo-ndk is installed)
+./scripts/build-ffi-android.sh
 ```

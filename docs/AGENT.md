@@ -1,13 +1,16 @@
-> **UI work:** read [DESIGN.md](DESIGN.md) first. It defines the look we want (clean, modern, pretty, playful, with blur and glow), the theme tokens, and the shared QML components.
+> **UI work:** read [DESIGN.md](DESIGN.md) first. It defines the look we want (clean, modern, pretty, playful, with blur and glow) and the theme tokens.
+> **Folder structure & boundaries:** read [architecture.md](architecture.md).
 
 ## Project Overview
 
-A lightweight, high-performance, privacy-focused offline music player built for both **Desktop** (Windows, macOS, Linux) and **Mobile** (iOS, Android). The application prioritizes local file playback, low resource consumption, and audiophile-grade customization without relying on cloud services or internet connectivity.
+A lightweight, high-performance, privacy-focused offline music player built for **Desktop** (Windows, macOS, Linux) and **Mobile** (iOS, Android). The application prioritizes local file playback, low resource consumption, and audiophile-grade customization without relying on cloud services or internet connectivity.
 
 ### Tech Stack
 
-- **Frontend / GUI:** Qt / QML (leveraging adaptive layouts for desktop and touch-friendly mobile interfaces).
-- **Backend / Business Logic:** Rust (handling audio decoding, DSP/EQ processing, file indexing, and database/state management via FFI/CXX-Qt).
+- **Shared Core (`crates/music-core` + `crates/music-ffi`):** Pure Rust handling audio decoding, DSP/EQ processing, file indexing, playlists, queue, search, and `AppController` orchestration.
+- **Desktop (`apps/desktop`):** Qt / QML (`cxx-qt`) for macOS, Linux, and Windows.
+- **iOS (`apps/ios`):** Native UIKit + CoreGraphics over UniFFI (`MusicFFI.xcframework`).
+- **Android (`apps/android`):** Native Jetpack Compose (Material 3) over UniFFI (`libmusic_ffi.so`).
 
 ---
 

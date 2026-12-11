@@ -6,6 +6,7 @@
 
 pub mod artwork_colors;
 pub mod audio;
+pub mod controller;
 pub mod eq;
 pub mod library;
 pub mod media_controls;
@@ -16,6 +17,12 @@ pub mod theme;
 pub mod track;
 
 pub use artwork_colors::{extract_artwork_accents, ArtworkAccents, Rgb};
+pub use controller::{
+    normalize_local_path, path_to_file_url, repeat_label, sample_eq_response_curve, shuffle_label,
+    summarize_playlist_dto, AlbumDto, AppController, AppState, ArtistDto, EqProfileDto,
+    EqStateDto, PlaylistSummaryDto, PlaylistTrackDto, QueueStateDto, SearchResponseDto, SongDto,
+    SyncOutcome, QUEUE_UPCOMING_PREVIEW_LIMIT, SEARCH_MAX_SONGS_PAYLOAD,
+};
 pub use audio::{
     db_to_linear, extract_waveform_peaks, extract_waveform_peaks_from_decoder,
     profile_frequency_response_db, AudioDecoder, AudioEngine, AudioError, BiquadCoeffs,

@@ -1,6 +1,6 @@
 # UI Design Guide (for agents and contributors)
 
-Read this before touching anything in `apps/qt-player/qml/`. It describes the look and feel we are going for, so every screen keeps feeling like the same app.
+Read this before touching anything in `apps/desktop/qml/` (and follow the same palette/feel in `apps/ios` and `apps/android`). It describes the look and feel we are going for, so every screen keeps feeling like the same app.
 
 ## The vibe
 
@@ -56,7 +56,7 @@ All colors live in `ThemePalette.qml`. Never hardcode a color in a view — add 
 
 Icons are [Lucide](https://lucide.dev/icons) (24 px viewbox, 2 px rounded strokes), drawn by `Glyph.qml` as vector paths with `QtQuick.Shapes`, so they stay crisp at any size and take any color. Do **not** use emoji or Unicode symbols such as ⏮ ▶ ⚙ as icons: they render inconsistently across platforms.
 
-`Glyph` takes app-level names (`play`, `next`, `queue`, …). To add an icon, map a name to a Lucide icon in `ICONS` in `apps/qt-player/tools/gen_lucide_icons.py` and rerun it against an unpacked `lucide-static` npm package; it rewrites the generated block in `Glyph.qml`. Transport icons (`play`, `pause`, `stop`, `previous`, `next`) are filled by default; set `filled` to override.
+`Glyph` takes app-level names (`play`, `next`, `queue`, …). To add an icon, map a name to a Lucide icon in `ICONS` in `apps/desktop/tools/gen_lucide_icons.py` and rerun it against an unpacked `lucide-static` npm package; it rewrites the generated block in `Glyph.qml`. Transport icons (`play`, `pause`, `stop`, `previous`, `next`) are filled by default; set `filled` to override.
 
 ## Components
 

@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/music-core", "apps/qt-player"]
-default-members = ["crates/music-core"]
+members = ["crates/music-core", "crates/music-ffi", "apps/desktop"]
+default-members = ["crates/music-core", "crates/music-ffi"]
 resolver = "2"
 
 # Optimize third-party codecs, image resizing, tag parsers, and hashing in dev builds

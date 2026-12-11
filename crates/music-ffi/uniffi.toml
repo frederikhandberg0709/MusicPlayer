@@ -1,0 +1,8 @@
+[bindings.swift]
+module_name = "MusicFFI"
+ffi_module_name = "MusicFFIInternal"
+ffi_module_filename = "music_ffiFFI"
+
+[bindings.kotlin]
+package_name = "org.musicplayer.ffi"
+cdylib_name = "music_ffi"
