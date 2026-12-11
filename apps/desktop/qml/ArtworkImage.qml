@@ -16,10 +16,13 @@ Item {
 
     // Crossfade length when `source` changes (0 = swap instantly, the default for list rows)
     property int fadeDuration: 0
+    // Always use the crossfading image, so a source change keeps showing the old picture until
+    // the new one has loaded (the fast path blanks to the placeholder meanwhile).
+    property bool crossfade: false
     // Latch crossfade mode once enabled so temporary `fadeDuration: 0` (e.g. during swipe
     // settle in FullScreenPlayer) swaps immediately without destroying CrossfadeImage.
     property bool _everCrossfaded: false
-    readonly property bool useCrossfade: _everCrossfaded || fadeDuration > 0
+    readonly property bool useCrossfade: crossfade || _everCrossfaded || fadeDuration > 0
 
     onFadeDurationChanged: if (fadeDuration > 0) _everCrossfaded = true
     Component.onCompleted: if (fadeDuration > 0) _everCrossfaded = true

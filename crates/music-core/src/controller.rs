@@ -1,5 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
@@ -254,6 +255,10 @@ pub struct AppController {
     pending_waveform: Arc<Mutex<Option<PendingWaveform>>>,
     artwork_generation: u64,
     pending_artwork: Arc<Mutex<Option<PendingArtwork>>>,
+    /// Thumbnail hashes whose high-res cover is being prefetched for the queue neighbours.
+    neighbor_artwork_inflight: Arc<Mutex<HashSet<String>>>,
+    /// Set by a finished neighbour prefetch so the next tick republishes the queue.
+    neighbor_artwork_ready: Arc<AtomicBool>,
     media_session: MediaSessionCoordinator,
     eq_bank: EqProfileBank,
     current_eq_preamp: f32,
@@ -477,6 +482,8 @@ impl AppController {
             pending_waveform: Arc::new(Mutex::new(None)),
             artwork_generation: 0,
             pending_artwork: Arc::new(Mutex::new(None)),
+            neighbor_artwork_inflight: Arc::new(Mutex::new(HashSet::new())),
+            neighbor_artwork_ready: Arc::new(AtomicBool::new(false)),
             media_session,
             eq_bank,
             current_eq_preamp,
@@ -899,6 +906,11 @@ impl AppController {
                 self.state.current_artwork_path = Some(done.path);
                 self.state.current_artwork_url = done.url;
             }
+        }
+
+        // A queue neighbour's high-res cover landed: republish the queue so it gets the sharp URL.
+        if self.neighbor_artwork_ready.swap(false, Ordering::AcqRel) {
+            self.notify_queue_changed();
         }
 
         // Poll library worker atomics lock-free; only fetch snapshots when revisions change.
@@ -1454,11 +1466,24 @@ impl AppController {
             .map(|entry| SongDto::from_indexed(entry))
             .collect();
 
-        let previous = self
+        let mut previous = self
             .queue
             .peek_previous()
             .and_then(|id| by_id.get(&id))
             .map(|entry| SongDto::from_indexed(entry));
+
+        // The covers either side of the current one slide in full size in the full-screen
+        // player's carousel, so they get the high-res artwork rather than the 256 px thumbnail.
+        let mut up_next = up_next;
+        let mut upcoming = upcoming;
+        let next = if up_next.is_empty() {
+            upcoming.first_mut()
+        } else {
+            up_next.first_mut()
+        };
+        for dto in [previous.as_mut(), next].into_iter().flatten() {
+            self.upgrade_to_large_artwork(dto);
+        }
 
         QueueStateDto {
             current,
@@ -1988,6 +2013,62 @@ impl AppController {
                 }
             });
         None
+    }
+
+    /// Points `dto` at its cached high-res cover, or prefetches that cover off-thread and
+    /// republishes the queue once it is ready (see `sync_state`).
+    fn upgrade_to_large_artwork(&self, dto: &mut SongDto) {
+        let Some(thumbnail) = dto.artwork_path.as_deref() else {
+            return;
+        };
+        let Some(hash) = thumbnail.file_stem().and_then(|s| s.to_str()) else {
+            return;
+        };
+        let Some(cache) = thumbnail
+            .parent()
+            .and_then(|dir| ArtworkCache::new(dir.to_path_buf()).ok())
+        else {
+            return;
+        };
+        if let Some(large) = cache.resolve_large(hash) {
+            dto.artwork_url = path_to_file_url(&large);
+            return;
+        }
+
+        let hash = hash.to_string();
+        let Ok(mut inflight) = self.neighbor_artwork_inflight.lock() else {
+            return;
+        };
+        if !inflight.insert(hash.clone()) {
+            return;
+        }
+        drop(inflight);
+
+        let inflight = Arc::clone(&self.neighbor_artwork_inflight);
+        let ready = Arc::clone(&self.neighbor_artwork_ready);
+        let track_path = PathBuf::from(&dto.absolute_path);
+        let job_hash = hash.clone();
+        let spawned = thread::Builder::new()
+            .name("music-artwork-prefetch".into())
+            .spawn(move || {
+                let stored = extract_track_metadata(&track_path)
+                    .ok()
+                    .and_then(|meta| meta.artwork)
+                    .and_then(|art| cache.store_large(&art.data).ok())
+                    .is_some();
+                // Left in the set on failure so a cover that cannot be extracted is not retried.
+                if stored {
+                    if let Ok(mut set) = inflight.lock() {
+                        set.remove(&job_hash);
+                    }
+                    ready.store(true, Ordering::Release);
+                }
+            });
+        if spawned.is_err() {
+            if let Ok(mut set) = self.neighbor_artwork_inflight.lock() {
+                set.remove(&hash);
+            }
+        }
     }
 
     fn drain_os_media_events(&mut self) -> bool {

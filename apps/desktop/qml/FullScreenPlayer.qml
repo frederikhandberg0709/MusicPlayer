@@ -97,7 +97,8 @@ Rectangle {
             dismissing = false
             instantClose = false
             dragDismissY = 0
-            swipeAnim.stop()
+            swipeSpring.stop()
+            swipeSpring.pendingAction = ""
             swipeSettling = false
             swipeX = 0
             syncCards()
@@ -115,6 +116,19 @@ Rectangle {
         return offset < 0 ? -mag : mag
     }
 
+    // Inverse of rubberBand(): the raw drag that puts the cover at `offset`.
+    function unRubberBand(offset, dimension) {
+        var d = Math.max(1, dimension)
+        var m = Math.min(Math.abs(offset) / d, 0.99)
+        var raw = (1.0 / (1.0 - m) - 1.0) * d / 0.55
+        return offset < 0 ? -raw : raw
+    }
+
+    // The raw drag that puts the cover at `offset` (offsets past the last track are rubber-banded).
+    function rawSwipeFor(offset) {
+        return canGo(directionFor(offset)) ? offset : unRubberBand(offset, artPageWidth)
+    }
+
     function directionFor(dx) {
         if (dx === 0) return ""
         return (dx < 0) === (nextSide > 0) ? "next" : "prev"
@@ -124,37 +138,91 @@ Rectangle {
         return direction === "next" ? hasNext : direction === "prev" ? hasPrevious : false
     }
 
+    // Where a released swipe goes: "next"/"prev" to change track, "" to spring back.
+    // Past a quarter page or flicked towards a neighbour commits; flicked back cancels.
+    function swipeDecision(offset, velocity) {
+        var dir = directionFor(offset)
+        if (!canGo(dir)) return ""
+        var flick = 300
+        if (velocity * offset < 0 && Math.abs(velocity) > flick) return ""
+        if (velocity * offset > 0 && Math.abs(velocity) > flick) return dir
+        return Math.abs(offset) > artPageWidth * 0.25 ? dir : ""
+    }
+
+    function releaseSwipe(velocity) {
+        // Past the last track the drag is rubber-banded, so the raw finger speed would fling it
+        // further out; it just springs back.
+        if (!canGo(directionFor(swipeX)) && velocity * swipeX > 0)
+            velocity = 0
+        var dir = swipeDecision(swipeX, velocity)
+        if (dir !== "")
+            settleSwipeTo(swipeX < 0 ? -artPageWidth : artPageWidth, velocity, dir)
+        else
+            settleSwipeTo(0, velocity, "")
+    }
+
+    // Critically damped spring that picks up the gesture's velocity (px/s), so the cover keeps
+    // moving at the speed the fingers left it and eases in without a seam or an overshoot.
     function settleSwipeTo(target, velocity, action) {
-        var distance = Math.abs(target - swipeX)
-        var speed = Math.abs(velocity)
-        var towards = (target - swipeX) * velocity > 0
-        var ms = towards && speed > 1 ? 3000 * distance / speed : 300
-        swipeAnim.stop()
-        swipeAnim.pendingAction = action
-        swipeAnim.from = swipeX
-        swipeAnim.to = target
-        swipeAnim.duration = Math.max(160, Math.min(340, ms))
+        var x0 = swipeX - target
+        var v0 = velocity
+        var omega = swipeSpring.baseOmega
+        if (Math.abs(x0) > 0.5 && v0 * x0 < 0) {
+            // Thrown towards the target: stiffen just enough to land without overshooting.
+            omega = Math.min(swipeSpring.maxOmega, Math.max(omega, Math.abs(v0 / x0)))
+            if (Math.abs(v0) > omega * Math.abs(x0))
+                v0 = -omega * x0
+        }
+        swipeSpring.stop()
+        swipeSpring.pendingAction = action
+        swipeSpring.target = target
+        swipeSpring.x0 = x0
+        swipeSpring.v0 = v0
+        swipeSpring.omega = omega
+        swipeSpring.t = 0
         swipeSettling = true
-        swipeAnim.start()
+        swipeSpring.start()
+    }
+
+    // Rotates the cards so the one that slid in becomes current and starts that track.
+    // `swipeX` shifts by a page in the same step, so nothing moves on screen.
+    function commitSwipe(action) {
+        var other = action === "next" ? "prev" : "next"
+        var roles = []
+        for (var i = 0; i < cardRoles.length; i++) {
+            var r = cardRoles[i]
+            roles.push(r === action ? "cur" : r === "cur" ? other : action)
+        }
+        cardRoles = roles
+        swipeX += (action === "next" ? nextSide : -nextSide) * artPageWidth
+        if (Math.abs(swipeX) < 0.5)
+            swipeX = 0
+        if (action === "next")
+            player.nextTrack()
+        else
+            player.skipToPreviousTrack()
     }
 
     function finishSwipeSettle() {
-        var action = swipeAnim.pendingAction
-        swipeAnim.pendingAction = ""
-        if (action === "next" || action === "prev") {
-            var other = action === "next" ? "prev" : "next"
-            var roles = []
-            for (var i = 0; i < cardRoles.length; i++) {
-                var r = cardRoles[i]
-                roles.push(r === action ? "cur" : r === "cur" ? other : action)
-            }
-            cardRoles = roles
-            swipeX = 0
-            if (action === "next")
-                player.nextTrack()
-            else
-                player.skipToPreviousTrack()
-        }
+        var action = swipeSpring.pendingAction
+        swipeSpring.pendingAction = ""
+        swipeX = swipeSpring.target
+        if (action === "next" || action === "prev")
+            commitSwipe(action)
+        swipeX = 0
+        swipeSettling = false
+        syncCards()
+    }
+
+    // A new gesture caught a cover mid-settle: hold it where it is instead of jumping it to the
+    // end. A pending track change happens now, so the new gesture works on the new track.
+    function grabSwipe() {
+        if (!swipeSpring.running && !swipeSettling) return
+        swipeSpring.stop()
+        var action = swipeSpring.pendingAction
+        swipeSpring.pendingAction = ""
+        if (action === "next" || action === "prev")
+            commitSwipe(action)
         swipeSettling = false
         syncCards()
     }
@@ -185,13 +253,32 @@ Rectangle {
         }
     }
 
-    NumberAnimation {
-        id: swipeAnim
-        target: root
-        property: "swipeX"
-        easing.type: Easing.OutCubic
+    FrameAnimation {
+        id: swipeSpring
+        // ~0.4 s response; a fast flick raises it (up to maxOmega) so it lands sooner.
+        readonly property real baseOmega: 2 * Math.PI / 0.4
+        readonly property real maxOmega: 48
         property string pendingAction: ""
-        onRunningChanged: if (!running && root.swipeSettling) root.finishSwipeSettle()
+        property real target: 0
+        property real x0: 0
+        property real v0: 0
+        property real omega: baseOmega
+        property real t: 0
+
+        onTriggered: {
+            // Capped so a stalled frame continues smoothly instead of skipping ahead.
+            t += Math.min(frameTime, 1 / 30)
+            var e = Math.exp(-omega * t)
+            var b = v0 + omega * x0
+            var x = (x0 + b * t) * e
+            var v = (v0 - omega * b * t) * e
+            if (Math.abs(x) < 0.4 && Math.abs(v) < 12) {
+                stop()
+                root.finishSwipeSettle()
+            } else {
+                root.swipeX = target + x
+            }
+        }
     }
 
     NumberAnimation {
@@ -297,6 +384,8 @@ Rectangle {
         property real wheelRawX: 0
         property real wheelRawY: 0
         property bool wheelLocked: false
+        // Fingers are on the trackpad (between ScrollBegin and the lift).
+        property bool wheelTouching: false
 
         function scenePos(mx, my) {
             return root.parent ? gestureArea.mapToItem(root.parent, mx, my) : Qt.point(mx, my)
@@ -333,8 +422,7 @@ Rectangle {
                 mouse.accepted = false
                 return
             }
-            if (swipeAnim.running)
-                swipeAnim.complete()
+            root.grabSwipe()
             if (dismissAnim.running) {
                 dismissAnim.stop()
                 root.dismissing = false
@@ -343,7 +431,7 @@ Rectangle {
             var pt = scenePos(mouse.x, mouse.y)
             startX = pt.x
             startY = pt.y
-            baseSwipeX = root.swipeX
+            baseSwipeX = root.rawSwipeFor(root.swipeX)
             baseDismissY = root.dragDismissY
             axis = ""
             samples = []
@@ -388,15 +476,7 @@ Rectangle {
 
             if (axis === "x") {
                 root.swipeX = horizontalOffset(pt.x - startX)
-                var offset = root.swipeX
-                var dir = root.directionFor(offset)
-                var flung = Math.abs(v.x) > 350 && v.x * offset > 0
-                if (root.canGo(dir) && (Math.abs(offset) > root.artPageWidth * 0.25 || flung)) {
-                    var target = offset < 0 ? -root.artPageWidth : root.artPageWidth
-                    root.settleSwipeTo(target, v.x, dir)
-                } else {
-                    root.settleSwipeTo(0, v.x, "")
-                }
+                root.releaseSwipe(v.x)
             } else if (axis === "y") {
                 root.dragDismissY = Math.max(0, baseDismissY + (pt.y - startY))
                 var shouldDismiss = root.dragDismissY > root.dismissThreshold
@@ -408,19 +488,23 @@ Rectangle {
                     root.settleDismissTo(0, v.y, false)
                 }
             }
+            // A cover caught mid-settle by a touch that then didn't swipe sideways.
+            if (axis !== "x" && root.swipeX !== 0 && !root.swipeSettling)
+                root.releaseSwipe(0)
 
             axis = ""
         }
 
         onCanceled: {
-            if (axis === "x")
-                root.settleSwipeTo(0, 0, "")
-            else if (axis === "y")
+            if (axis === "y")
                 root.settleDismissTo(0, 0, false)
+            if (root.swipeX !== 0 && !root.swipeSettling)
+                root.releaseSwipe(0)
             axis = ""
         }
 
         function resetWheel() {
+            wheelTouching = false
             wheelLocked = false
             wheelAxis = ""
             wheelRawX = 0
@@ -440,19 +524,16 @@ Rectangle {
             if (wasLocked) return
 
             if (prevAxis === "x" && root.swipeX !== 0) {
-                var offset = root.swipeX
-                var dir = root.directionFor(offset)
-                var flung = Math.abs(v.x) > 350 && v.x * offset > 0
-                if (root.canGo(dir) && (Math.abs(offset) > root.artPageWidth * 0.25 || flung))
-                    root.settleSwipeTo(offset < 0 ? -root.artPageWidth : root.artPageWidth, v.x, dir)
-                else
-                    root.settleSwipeTo(0, v.x, "")
+                root.releaseSwipe(v.x)
             } else if (prevAxis === "y" && root.dragDismissY !== 0) {
                 if (root.dragDismissY > root.dismissThreshold || (v.y > 500 && root.dragDismissY > 24))
                     root.settleDismissTo(root.parent ? root.parent.height : root.height, v.y, true)
                 else
                     root.settleDismissTo(0, v.y, false)
             }
+            // A cover caught mid-settle by fingers that then didn't swipe sideways.
+            if (prevAxis !== "x" && root.swipeX !== 0 && !root.swipeSettling)
+                root.releaseSwipe(0)
         }
 
         onWheel: function(wheel) {
@@ -460,11 +541,20 @@ Rectangle {
                 wheel.accepted = false
                 return
             }
-            // Trackpads report phases, so the gesture lasts until the fingers lift (ScrollEnd),
-            // even while they rest without moving. Plain mouse wheels have no phase and end on idle.
+            // Trackpads report phases, so the gesture lasts until the fingers lift, even while
+            // they rest without moving. Plain mouse wheels have no phase and end on idle.
+            //
+            // On macOS, Qt holds back ScrollEnd when the lift turns into inertial scrolling: the
+            // lift is not reported, the first momentum event arrives as a ScrollUpdate and
+            // ScrollEnd only follows when the inertia has run out, up to a second later. So the
+            // first ScrollMomentum is the lift. Qt can also send ScrollEnd at the lift and then
+            // that stray momentum ScrollUpdate, which must not start a new gesture.
             var phased = wheel.phase !== Qt.NoScrollPhase
-            // Inertia after the fingers lift belongs to the finished gesture.
-            if (wheel.phase === Qt.ScrollMomentum) return
+            if (wheel.phase === Qt.ScrollMomentum) {
+                if (wheelTouching)
+                    finishWheel(true)
+                return
+            }
 
             var dx = wheel.pixelDelta.x !== 0 ? wheel.pixelDelta.x : wheel.angleDelta.x / 4
             var dy = wheel.pixelDelta.y !== 0 ? wheel.pixelDelta.y : wheel.angleDelta.y / 4
@@ -472,13 +562,18 @@ Rectangle {
             if (wheel.phase === Qt.ScrollBegin) {
                 wheelIdle.stop()
                 resetWheel()
+                wheelTouching = true
                 samples = []
+                // Fingers down on a settling cover: catch it right there.
+                root.grabSwipe()
             }
             if (wheel.phase === Qt.ScrollEnd) {
                 wheelIdle.stop()
-                finishWheel(true)
+                if (wheelTouching)
+                    finishWheel(true)
                 return
             }
+            if (phased && !wheelTouching) return
             if (dx === 0 && dy === 0) return
 
             if (!phased)
@@ -488,10 +583,13 @@ Rectangle {
             if (wheelAxis === "") {
                 if (Math.abs(dx) >= Math.abs(dy)) {
                     wheelAxis = "x"
-                    if (swipeAnim.running)
-                        swipeAnim.complete()
+                    root.grabSwipe()
+                    // Continue from wherever the cover is (it may have been caught mid-settle).
+                    wheelRawX = root.rawSwipeFor(root.swipeX)
                 } else if (dy > 0) {
                     wheelAxis = "y"
+                    if (root.swipeX !== 0 && !root.swipeSettling)
+                        root.releaseSwipe(0)
                     if (dismissAnim.running) {
                         dismissAnim.stop()
                         root.dismissing = false
@@ -707,8 +805,9 @@ Rectangle {
         Item {
             id: artCarousel
             visible: content.artSize >= 80
-            x: root.wide ? content.groupX - root.artFeather : -content.anchors.leftMargin
-            y: artGlowFrame.y - 20
+            // Whole pixels, so the edge-fade layer below never resamples the covers.
+            x: Math.round(root.wide ? content.groupX - root.artFeather : -content.anchors.leftMargin)
+            y: Math.round(artGlowFrame.y - 20)
             width: root.wide ? content.artSize + 2 * root.artFeather : root.width
             height: content.artSize + 40
 
@@ -717,8 +816,9 @@ Rectangle {
             readonly property bool sliding: Math.abs(root.swipeX) > 0.5 || root.swipeSettling
 
             // While sliding, covers fade out softly at the window edges instead of being cut.
-            // The layer also does the clipping, so it is only on during a swipe.
-            layer.enabled: sliding
+            // The layer also does the clipping. It stays on while the player is shown: switching
+            // it on as a swipe starts costs a frame right when the cover should start moving.
+            layer.enabled: root.visible
             layer.effect: MultiEffect {
                 maskEnabled: true
                 maskSource: artEdgeMask
@@ -761,7 +861,11 @@ Rectangle {
                         source: coverSlide.info && coverSlide.info.artworkUrl ? coverSlide.info.artworkUrl : ""
                         radius: root.theme.radiusLg
                         sourceSize: 1024
-                        fadeDuration: root.swipeSettling ? 0 : 500
+                        crossfade: true
+                        // Only the resting cover crossfades (track changed by a button, or its
+                        // high-res art arrived); a neighbour swaps at once so it is never
+                        // caught half-faded as it slides in.
+                        fadeDuration: coverSlide.isCurrent && !root.swipeSettling ? 500 : 0
                     }
                 }
             }
@@ -803,6 +907,8 @@ Rectangle {
                 // Keep the layout height driven by the active track's text block (no jump mid-swipe).
                 property real activeHeight: 68
                 Layout.preferredHeight: activeHeight
+                // A title wrapping onto more or fewer lines resizes the cover; ease it.
+                Behavior on activeHeight { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
                 // Clip to the right column in wide mode; in narrow mode let text travel edge-to-edge with its cover.
                 clip: root.wide && Math.abs(root.swipeX) > 0.5
 
