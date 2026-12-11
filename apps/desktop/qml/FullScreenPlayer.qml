@@ -66,7 +66,10 @@ Rectangle {
     property bool swipeSettling: false
     property real swipeX: 0.0
     readonly property int nextSide: swipeLeftForNext ? 1 : -1
-    readonly property real artPageWidth: Math.max(1, root.wide ? content.artSize + 40 : root.width)
+    // Wide: covers slide inside a window this much wider than the cover on each side; the
+    // extra room is where they feather out, so the cover at rest is never faded.
+    readonly property real artFeather: 48
+    readonly property real artPageWidth: Math.max(1, root.wide ? content.artSize + 2 * artFeather : root.width)
     readonly property real dismissThreshold: Math.min(140, Math.max(80, height * 0.2))
 
     function infoFor(role) {
@@ -417,39 +420,69 @@ Rectangle {
             axis = ""
         }
 
+        function resetWheel() {
+            wheelLocked = false
+            wheelAxis = ""
+            wheelRawX = 0
+            wheelRawY = 0
+        }
+
+        // Fingers lifted (or a phaseless wheel went idle): commit or snap back, like a touch release.
+        function finishWheel(useVelocity) {
+            var wasLocked = wheelLocked
+            var prevAxis = wheelAxis
+            var v = { x: 0, y: 0 }
+            if (useVelocity) {
+                addSample(wheelRawX, wheelRawY)
+                v = velocity()
+            }
+            resetWheel()
+            if (wasLocked) return
+
+            if (prevAxis === "x" && root.swipeX !== 0) {
+                var offset = root.swipeX
+                var dir = root.directionFor(offset)
+                var flung = Math.abs(v.x) > 350 && v.x * offset > 0
+                if (root.canGo(dir) && (Math.abs(offset) > root.artPageWidth * 0.25 || flung))
+                    root.settleSwipeTo(offset < 0 ? -root.artPageWidth : root.artPageWidth, v.x, dir)
+                else
+                    root.settleSwipeTo(0, v.x, "")
+            } else if (prevAxis === "y" && root.dragDismissY !== 0) {
+                if (root.dragDismissY > root.dismissThreshold || (v.y > 500 && root.dragDismissY > 24))
+                    root.settleDismissTo(root.parent ? root.parent.height : root.height, v.y, true)
+                else
+                    root.settleDismissTo(0, v.y, false)
+            }
+        }
+
         onWheel: function(wheel) {
             if (pressed || !root.open) {
                 wheel.accepted = false
                 return
             }
+            // Trackpads report phases, so the gesture lasts until the fingers lift (ScrollEnd),
+            // even while they rest without moving. Plain mouse wheels have no phase and end on idle.
+            var phased = wheel.phase !== Qt.NoScrollPhase
+            // Inertia after the fingers lift belongs to the finished gesture.
+            if (wheel.phase === Qt.ScrollMomentum) return
+
             var dx = wheel.pixelDelta.x !== 0 ? wheel.pixelDelta.x : wheel.angleDelta.x / 4
             var dy = wheel.pixelDelta.y !== 0 ? wheel.pixelDelta.y : wheel.angleDelta.y / 4
 
             if (wheel.phase === Qt.ScrollBegin) {
-                wheelLocked = false
-                wheelAxis = ""
-                wheelRawX = 0
-                wheelRawY = 0
+                wheelIdle.stop()
+                resetWheel()
+                samples = []
             }
             if (wheel.phase === Qt.ScrollEnd) {
                 wheelIdle.stop()
-                var wasLocked = wheelLocked
-                var prevAxis = wheelAxis
-                wheelLocked = false
-                wheelAxis = ""
-                wheelRawX = 0
-                wheelRawY = 0
-                if (!wasLocked) {
-                    if (prevAxis === "x" && root.swipeX !== 0)
-                        root.settleSwipeTo(0, 0, "")
-                    else if (prevAxis === "y" && root.dragDismissY !== 0)
-                        root.settleDismissTo(0, 0, false)
-                }
+                finishWheel(true)
                 return
             }
             if (dx === 0 && dy === 0) return
 
-            wheelIdle.restart()
+            if (!phased)
+                wheelIdle.restart()
             if (wheelLocked) return
 
             if (wheelAxis === "") {
@@ -475,9 +508,11 @@ Rectangle {
                 wheelRawX += dx
                 baseSwipeX = 0
                 root.swipeX = horizontalOffset(wheelRawX)
+                addSample(wheelRawX, wheelRawY)
 
+                // Without a lift event to wait for, a phaseless wheel commits once past a quarter page.
                 var dir = root.directionFor(root.swipeX)
-                if (root.canGo(dir) && Math.abs(root.swipeX) > root.artPageWidth * 0.25) {
+                if (!phased && root.canGo(dir) && Math.abs(root.swipeX) > root.artPageWidth * 0.25) {
                     wheelLocked = true
                     wheelRawX = 0
                     var target = root.swipeX < 0 ? -root.artPageWidth : root.artPageWidth
@@ -486,7 +521,8 @@ Rectangle {
             } else if (wheelAxis === "y") {
                 wheelRawY = Math.max(0, wheelRawY + dy)
                 root.dragDismissY = wheelRawY
-                if (root.dragDismissY > root.dismissThreshold) {
+                addSample(wheelRawX, wheelRawY)
+                if (!phased && root.dragDismissY > root.dismissThreshold) {
                     wheelLocked = true
                     wheelRawY = 0
                     var targetY = root.parent ? root.parent.height : root.height
@@ -498,20 +534,7 @@ Rectangle {
         Timer {
             id: wheelIdle
             interval: 160
-            onTriggered: {
-                var wasLocked = gestureArea.wheelLocked
-                var prevAxis = gestureArea.wheelAxis
-                gestureArea.wheelLocked = false
-                gestureArea.wheelAxis = ""
-                gestureArea.wheelRawX = 0
-                gestureArea.wheelRawY = 0
-                if (!wasLocked && !gestureArea.pressed) {
-                    if (prevAxis === "x" && root.swipeX !== 0)
-                        root.settleSwipeTo(0, 0, "")
-                    else if (prevAxis === "y" && root.dragDismissY !== 0)
-                        root.settleDismissTo(0, 0, false)
-                }
-            }
+            onTriggered: if (!gestureArea.pressed) gestureArea.finishWheel(false)
         }
     }
 
@@ -684,14 +707,25 @@ Rectangle {
         Item {
             id: artCarousel
             visible: content.artSize >= 80
-            x: root.wide ? content.groupX - 20 : -content.anchors.leftMargin
+            x: root.wide ? content.groupX - root.artFeather : -content.anchors.leftMargin
             y: artGlowFrame.y - 20
-            width: root.wide ? content.artSize + 40 : root.width
+            width: root.wide ? content.artSize + 2 * root.artFeather : root.width
             height: content.artSize + 40
-            clip: Math.abs(root.swipeX) > 0.5
 
             readonly property real restX: artGlowFrame.x - x
             readonly property real restY: artGlowFrame.y - y
+            readonly property bool sliding: Math.abs(root.swipeX) > 0.5 || root.swipeSettling
+
+            // While sliding, covers fade out softly at the window edges instead of being cut.
+            // The layer also does the clipping, so it is only on during a swipe.
+            layer.enabled: sliding
+            layer.effect: MultiEffect {
+                maskEnabled: true
+                maskSource: artEdgeMask
+                // Turns the linear mask ramp into a smoothstep ease (defaults give a hard edge).
+                maskThresholdMin: 0.5
+                maskSpreadAtMin: 1.0
+            }
 
             Repeater {
                 model: 3
@@ -715,8 +749,14 @@ Rectangle {
                     scale: root.player.playing || !root.player.hasTrack ? 1.0 : 0.9
                     Behavior on scale { NumberAnimation { duration: 520; easing.type: Easing.OutBack; easing.overshoot: 1.4 } }
 
+                    // 0 at rest in the centre .. 1 one full page away. Covers recede as they leave.
+                    readonly property real travel: Math.min(1.0,
+                        Math.abs(root.slotOf(role) * root.artPageWidth + root.swipeX) / root.artPageWidth)
+
                     ArtworkImage {
                         anchors.fill: parent
+                        scale: 1.0 - 0.06 * coverSlide.travel
+                        opacity: 1.0 - 0.35 * coverSlide.travel
                         theme: root.theme
                         source: coverSlide.info && coverSlide.info.artworkUrl ? coverSlide.info.artworkUrl : ""
                         radius: root.theme.radiusLg
@@ -724,6 +764,24 @@ Rectangle {
                         fadeDuration: root.swipeSettling ? 0 : 500
                     }
                 }
+            }
+        }
+
+        // Alpha ramp for the carousel's edge fade: transparent at the edges, opaque over the cover.
+        Rectangle {
+            id: artEdgeMask
+            width: artCarousel.width
+            height: artCarousel.height
+            visible: false
+            layer.enabled: true
+            readonly property real fadeIn: artCarousel.restX / Math.max(1, width)
+            readonly property real fadeOut: (artCarousel.restX + content.artSize) / Math.max(1, width)
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0.0; color: "transparent" }
+                GradientStop { position: artEdgeMask.fadeIn; color: "white" }
+                GradientStop { position: artEdgeMask.fadeOut; color: "white" }
+                GradientStop { position: 1.0; color: "transparent" }
             }
         }
 
