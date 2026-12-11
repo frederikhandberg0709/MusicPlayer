@@ -412,118 +412,20 @@ Item {
         }
     }
 
-    // Add Songs Picker Dialog
-    Dialog {
-        id: addSongsDialog
-        title: qsTr("Add Songs to Playlist")
-        modal: true
-        anchors.centerIn: Overlay.overlay
-        standardButtons: Dialog.Close
-        width: Math.min(parent ? parent.width - 32 : 520, 560)
-        height: Math.min(parent ? parent.height - 80 : 480, 520)
+    // Add Songs sheet
+    AddSongsSheet {
+        id: addSongsSheet
+        theme: root.theme
+        backdropItem: root.sheetBackdropItem
+        contentSourceItem: root.sheetContentItem
+        songs: root.songsModel
+        playlistName: root.activePlaylist ? root.activePlaylist.name : ""
+        playlistTracks: root.selectedPlaylistTracks
 
-        property string filterText: ""
-        property var filteredSongs: []
-
-        function updateFiltered() {
-            var q = filterText.trim().toLowerCase()
-            var out = []
-            for (var i = 0; i < root.songsModel.length; i++) {
-                var s = root.songsModel[i]
-                if (q.length === 0
-                    || s.title.toLowerCase().indexOf(q) >= 0
-                    || s.artist.toLowerCase().indexOf(q) >= 0
-                    || s.album.toLowerCase().indexOf(q) >= 0) {
-                    out.push(s)
-                }
-            }
-            filteredSongs = out
-        }
-
-        onOpened: {
-            addSongSearchField.text = ""
-            filterText = ""
-            updateFiltered()
-            addSongSearchField.forceActiveFocus()
-        }
-
-        ColumnLayout {
-            anchors.fill: parent
-            spacing: 10
-
-            TextField {
-                id: addSongSearchField
-                Layout.fillWidth: true
-                placeholderText: qsTr("Filter library songs...")
-                onTextChanged: {
-                    addSongsDialog.filterText = text
-                    addSongsDialog.updateFiltered()
-                }
-            }
-
-            ListView {
-                id: addSongsList
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                spacing: 4
-                model: addSongsDialog.filteredSongs
-                boundsBehavior: Flickable.StopAtBounds
-                Component.onCompleted: ScrollPhysics.installOverscrollFilter(addSongsList)
-                ScrollBar.vertical: OverlayScrollBar {
-                    policy: addSongsList.contentHeight + addSongsList.topMargin + addSongsList.bottomMargin > addSongsList.height + 0.5
-                        ? ScrollBar.AsNeeded
-                        : ScrollBar.AlwaysOff
-                }
-
-                delegate: Rectangle {
-                    required property var modelData
-                    width: ListView.view.width
-                    height: 48
-                    radius: 6
-                    color: root.theme.bgSurfaceAlt
-                    border.color: root.theme.borderSubtle
-                    border.width: root.theme.isLight ? 1 : 0
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 10
-                        anchors.rightMargin: 10
-                        spacing: 8
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 1
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: modelData.title
-                                color: root.theme.textPrimary
-                                font.pixelSize: 13
-                                elide: Text.ElideRight
-                            }
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: qsTr("%1 • %2").arg(modelData.artist).arg(modelData.album)
-                                color: root.theme.textSecondary
-                                font.pixelSize: 11
-                                elide: Text.ElideRight
-                            }
-                        }
-
-                        Button {
-                            text: qsTr("+ Add")
-                            Accessible.role: Accessible.Button
-                            Accessible.name: qsTr("Add %1 to playlist").arg(modelData.title)
-                            onClicked: {
-                                player.addTrackToPlaylist(root.selectedPlaylistId, modelData.id)
-                                root.refreshSelectedTracks()
-                                root.requestRefreshPlaylists()
-                            }
-                        }
-                    }
-                }
+        onAddRequested: function(trackId) {
+            if (player.addTrackToPlaylist(root.selectedPlaylistId, trackId)) {
+                root.refreshSelectedTracks()
+                root.requestRefreshPlaylists()
             }
         }
     }
@@ -905,7 +807,7 @@ Item {
                         text: root.isCompact ? "" : qsTr("Add Songs")
                         tooltip: qsTr("Add songs to playlist")
                         enabled: root.songsModel.length > 0
-                        onClicked: addSongsDialog.open()
+                        onClicked: addSongsSheet.open()
                     }
 
                     Item { Layout.fillWidth: true }
