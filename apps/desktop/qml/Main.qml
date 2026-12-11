@@ -23,7 +23,7 @@ ApplicationWindow {
     palette.text: theme.textPrimary
     palette.button: theme.controlButton
     palette.buttonText: theme.textPrimary
-    palette.highlight: theme.accent
+    palette.highlight: theme.accentSettled
     palette.highlightedText: theme.textOnAccent
     palette.placeholderText: theme.textMuted
     palette.mid: theme.borderSubtle
@@ -31,8 +31,31 @@ ApplicationWindow {
     ThemePalette {
         id: theme
         mode: player.themeMode
-        artworkAccent: player.artworkAccent || ""
-        artworkAccentAlt: player.artworkAccentAlt || ""
+        Component.onCompleted: accentSettle.apply()
+    }
+
+    // Every cover-colour change starts a 700 ms fade that re-tints all accent tokens each frame.
+    // While the user skips quickly only the first change applies at once; the rest wait until
+    // they settle on a track, so a burst of skips costs two fades instead of one per song.
+    Timer {
+        id: accentSettle
+        interval: 450
+        onTriggered: apply()
+        function apply() {
+            theme.artworkAccent = player.artworkAccent || ""
+            theme.artworkAccentAlt = player.artworkAccentAlt || ""
+        }
+        function request() {
+            // callLater: both accent properties change in the same update; apply them together.
+            if (!running)
+                Qt.callLater(apply)
+            restart()
+        }
+    }
+    Connections {
+        target: player
+        function onArtworkAccentChanged() { accentSettle.request() }
+        function onArtworkAccentAltChanged() { accentSettle.request() }
     }
     // Use inside delegates: there `theme: theme` would bind a component's own `theme` property to itself.
     readonly property var themeRef: theme

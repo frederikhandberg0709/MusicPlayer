@@ -1230,7 +1230,7 @@ Rectangle {
                     horizontalAlignment: Text.AlignHCenter
                     opacity: root.player.waveformLoading && root.player.hasTrack ? 1.0 : 0.0
                     Behavior on opacity { NumberAnimation { duration: 220 } }
-                    text: qsTr("Analyzing waveform…")
+                    text: root.player.trackLoading ? qsTr("Loading…") : qsTr("Analyzing waveform…")
                     color: root.theme.textMuted
                     font.pixelSize: 11
                     elide: Text.ElideRight

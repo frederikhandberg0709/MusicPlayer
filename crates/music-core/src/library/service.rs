@@ -534,6 +534,17 @@ impl LibraryService {
     }
 
     /// Looks up a cached artwork path for a given local file path from the live snapshot.
+    /// Returns the indexed library entry for `path`, if the file is part of the library.
+    pub fn track_for_file(&self, path: &Path) -> Option<IndexedTrack> {
+        let canonical = canonicalize_or_normalize(path);
+        let guard = self.snapshot.read().ok()?;
+        guard
+            .tracks
+            .iter()
+            .find(|t| t.absolute_path == canonical || t.absolute_path == path)
+            .cloned()
+    }
+
     pub fn artwork_for_file(&self, path: &Path) -> Option<PathBuf> {
         let canonical = canonicalize_or_normalize(path);
         let guard = self.snapshot.read().ok()?;

@@ -115,6 +115,10 @@ QtObject {
 
     // Interactive accent: a gradient between the two cover colors (default: electric violet -> hot pink)
     readonly property color accent: tintA(isLight ? "#7C3AED" : "#8B5CF6")
+    // `accent` without the fade, for the window palette: writing an animating colour into
+    // `palette` makes Qt re-propagate it through every item on every animation frame.
+    readonly property color seedTarget: artworkAccent.length > 0 ? artworkAccent : defaultSeed
+    readonly property color accentSettled: tint(seedTarget, defaultSeed, isLight ? "#7C3AED" : "#8B5CF6")
     readonly property color accentAlt: tintB(isLight ? "#DB2777" : "#EC4899")
     readonly property color accentBright: tintA(isLight ? "#6D28D9" : "#A78BFA")
     readonly property color accentSubtle: tintA(isLight ? "#EDE6FD" : (isOled ? "#150F28" : "#211A38"))

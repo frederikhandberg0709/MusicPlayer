@@ -408,3 +408,161 @@ fn rejects_corrupt_audio_stream_cleanly() {
     let res = AudioDecoder::open_media_source(garbage, Some("mp3"), None);
     assert!(res.is_err(), "corrupt bytes must fail cleanly with AudioError");
 }
+
+fn wait_for_completed_load(engine: &AudioEngine, id: u64) -> music_core::audio::PlaybackSnapshot {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let snap = engine.snapshot();
+        if snap.completed_load_id == id {
+            return snap;
+        }
+        assert!(Instant::now() < deadline, "load {id} did not complete");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn async_load_returns_immediately_and_autoplays_once_opened() {
+    let spec = OutputSpec {
+        sample_rate: 48_000,
+        channels: 2,
+    };
+    let (engine, sink) = AudioEngine::with_headless_sink(spec);
+
+    let id = engine
+        .load_file_async(fixture_path("tone.flac"), true)
+        .expect("request load");
+    let snap = wait_for_completed_load(&engine, id);
+    assert!(!snap.loading);
+    assert!(snap.completed_load_error.is_none());
+    assert_eq!(snap.state, PlaybackState::Playing);
+    assert!(snap.track_info.is_some());
+    assert!(sink.is_running());
+
+    // A missing file reports its error against the request id and leaves playback stopped.
+    let missing = engine
+        .load_file_async(fixture_path("does-not-exist.flac"), true)
+        .expect("request load");
+    let snap = wait_for_completed_load(&engine, missing);
+    assert!(snap.completed_load_error.is_some());
+    assert_eq!(snap.state, PlaybackState::Stopped);
+    assert!(!sink.is_running());
+}
+
+#[test]
+fn rapid_async_loads_only_install_the_latest_request() {
+    let spec = OutputSpec {
+        sample_rate: 48_000,
+        channels: 2,
+    };
+    let (engine, _sink) = AudioEngine::with_headless_sink(spec);
+
+    let files = ["tone.flac", "tone.wav", "tone_cbr.mp3", "tone.ogg", "tone.opus"];
+    let mut last = 0;
+    for round in 0..20 {
+        last = engine
+            .load_file_async(fixture_path(files[round % files.len()]), true)
+            .expect("request load");
+    }
+    let snap = wait_for_completed_load(&engine, last);
+    assert_eq!(snap.state, PlaybackState::Playing);
+    assert_eq!(
+        snap.track_info.as_ref().and_then(|info| info.format),
+        Some(AudioFormat::Opus)
+    );
+
+    // Pausing while a load is in flight cancels its autoplay.
+    let id = engine
+        .load_file_async(fixture_path("tone.flac"), true)
+        .expect("request load");
+    engine.pause().expect("pause while loading");
+    let snap = wait_for_completed_load(&engine, id);
+    assert_ne!(snap.state, PlaybackState::Playing);
+}
+
+/// A file whose open blocks (like an iCloud Drive file that is still downloading) must not
+/// hold up the track the user skips to next.
+#[cfg(unix)]
+#[test]
+fn stalled_file_open_does_not_block_the_next_load() {
+    let dir = std::env::temp_dir().join(format!("music-core-stall-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fifo = dir.join("stalled.flac");
+    let _ = std::fs::remove_file(&fifo);
+    // Opening a FIFO for reading blocks until a writer appears.
+    let status = std::process::Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(status.success());
+
+    let spec = OutputSpec {
+        sample_rate: 48_000,
+        channels: 2,
+    };
+    let (engine, _sink) = AudioEngine::with_headless_sink(spec);
+
+    let stalled = engine.load_file_async(&fifo, true).expect("request stalled load");
+    thread::sleep(Duration::from_millis(50));
+    assert!(engine.snapshot().loading);
+
+    let started = Instant::now();
+    let id = engine
+        .load_file_async(fixture_path("tone.flac"), true)
+        .expect("request load");
+    let snap = wait_for_completed_load(&engine, id);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "next load waited behind the stalled one: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(snap.state, PlaybackState::Playing);
+    assert!(snap.completed_load_error.is_none());
+
+    // Release the stalled open; its late result must not replace the playing track.
+    drop(std::fs::OpenOptions::new().write(true).open(&fifo).unwrap());
+    thread::sleep(Duration::from_millis(100));
+    let snap = engine.snapshot();
+    assert_eq!(snap.completed_load_id, id);
+    assert_ne!(snap.completed_load_id, stalled);
+    assert_eq!(snap.state, PlaybackState::Playing);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn nonblocking_transport_reports_intended_state_and_settles() {
+    let spec = OutputSpec {
+        sample_rate: 48_000,
+        channels: 2,
+    };
+    let (engine, sink) = AudioEngine::with_headless_sink(spec);
+
+    // Without a track, the intent shows briefly and the failure lands in `last_error`.
+    engine.play_nonblocking().expect("send play");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while engine.snapshot().last_error.is_none() {
+        assert!(Instant::now() < deadline, "play without a track reported no error");
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(engine.state(), PlaybackState::Stopped);
+
+    engine.load_file(fixture_path("tone.flac")).expect("load");
+    // Rapid toggles alternate on the intended state, not on what the worker has caught up to.
+    assert_eq!(engine.toggle_play_pause_nonblocking().unwrap(), PlaybackState::Playing);
+    assert_eq!(engine.state(), PlaybackState::Playing);
+    assert_eq!(engine.toggle_play_pause_nonblocking().unwrap(), PlaybackState::Paused);
+    assert_eq!(engine.toggle_play_pause_nonblocking().unwrap(), PlaybackState::Playing);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !sink.is_running() {
+        assert!(Instant::now() < deadline, "playback never started");
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(engine.snapshot().state, PlaybackState::Playing);
+
+    engine.pause_nonblocking().expect("send pause");
+    assert_eq!(engine.state(), PlaybackState::Paused);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while sink.is_running() {
+        assert!(Instant::now() < deadline, "pause never applied");
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(engine.snapshot().state, PlaybackState::Paused);
+}

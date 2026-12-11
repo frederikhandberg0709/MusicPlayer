@@ -75,6 +75,7 @@ mod ffi {
         #[qproperty(f64, glow_hover_strength, cxx_name = "glowHoverStrength")]
         #[qproperty(i32, waveform_revision, cxx_name = "waveformRevision")]
         #[qproperty(bool, waveform_loading, cxx_name = "waveformLoading")]
+        #[qproperty(bool, track_loading, cxx_name = "trackLoading")]
         #[qproperty(QString, media_backend_name, cxx_name = "mediaBackendName")]
         type PlayerController = super::PlayerControllerRust;
 
@@ -452,6 +453,7 @@ pub struct PlayerControllerRust {
     glow_hover_strength: f64,
     waveform_revision: i32,
     waveform_loading: bool,
+    track_loading: bool,
     media_backend_name: QString,
     core: AppController,
 }
@@ -514,6 +516,7 @@ impl PlayerControllerRust {
             glow_hover_strength: s.glow_hover_strength,
             waveform_revision: s.waveform_revision as i32,
             waveform_loading: s.waveform_loading,
+            track_loading: s.track_loading,
             media_backend_name: QString::from(s.media_backend_name.as_str()),
             core,
         }
@@ -706,6 +709,9 @@ impl ffi::PlayerController {
         }
         if *self.waveform_loading() != s.waveform_loading {
             self.as_mut().set_waveform_loading(s.waveform_loading);
+        }
+        if *self.track_loading() != s.track_loading {
+            self.as_mut().set_track_loading(s.track_loading);
         }
     }
 

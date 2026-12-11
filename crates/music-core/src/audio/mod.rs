@@ -27,7 +27,8 @@ pub use resample::{
     remix_interleaved_to_channels, StreamingResampler, MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED,
 };
 pub use waveform::{
-    extract_waveform_peaks, extract_waveform_peaks_from_decoder, WaveformPeaks,
+    extract_waveform_peaks, extract_waveform_peaks_cancellable,
+    extract_waveform_peaks_from_decoder, WaveformPeaks,
     DEFAULT_WAVEFORM_BINS, MAX_WAVEFORM_BINS,
 };
 
@@ -55,4 +56,8 @@ pub enum AudioError {
     NoTrackLoaded,
     #[error("audio engine worker thread has stopped")]
     EngineStopped,
+    #[error("load was superseded by a newer request")]
+    Superseded,
+    #[error("operation was cancelled")]
+    Cancelled,
 }

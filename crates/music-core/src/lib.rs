@@ -5,6 +5,7 @@
 //! playback queue & smart shuffle, and in-memory search).
 
 pub mod artwork_colors;
+mod background;
 pub mod audio;
 pub mod controller;
 pub mod eq;

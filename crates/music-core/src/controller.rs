@@ -2,7 +2,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread;
 use std::time::Instant;
 
 use serde::Serialize;
@@ -10,9 +9,11 @@ use uuid::Uuid;
 
 use crate::artwork_colors::extract_artwork_accents;
 use crate::audio::{
-    extract_waveform_peaks, profile_frequency_response_db, AudioEngine, PlaybackState,
-    TrackAudioInfo, DEFAULT_WAVEFORM_BINS, MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED,
+    extract_waveform_peaks_cancellable, profile_frequency_response_db, AudioEngine, AudioError,
+    PlaybackSnapshot, PlaybackState, TrackAudioInfo, DEFAULT_WAVEFORM_BINS, MAX_PLAYBACK_SPEED,
+    MIN_PLAYBACK_SPEED,
 };
+use crate::background::{CancelToken, Job, LatestJobWorker};
 use crate::eq::{
     EqProfile, EqProfileBank, EQ_MAX_GAIN_DB, EQ_MIN_GAIN_DB, TEN_BAND_FREQUENCIES_HZ,
 };
@@ -224,6 +225,8 @@ pub struct AppState {
     pub glow_hover_strength: f64,
     pub waveform_revision: u64,
     pub waveform_loading: bool,
+    /// `true` while the current track's file is still being opened (e.g. downloaded from iCloud).
+    pub track_loading: bool,
     pub media_backend_name: String,
 }
 
@@ -245,6 +248,20 @@ struct PendingArtwork {
     url: String,
 }
 
+/// A track whose file the audio engine is still opening.
+///
+/// Opening can take seconds (an iCloud Drive file that is not downloaded is fetched in full),
+/// so the UI switches to the track immediately and the rest is filled in by `sync_state`.
+struct PendingLoad {
+    request_id: u64,
+    path: PathBuf,
+    /// The track is in the library, so title/artist/album already came from its index entry.
+    from_library: bool,
+    artwork_url: String,
+    /// Library thumbnail whose high-res version still has to be extracted from the file.
+    large_artwork_source: Option<PathBuf>,
+}
+
 /// Toolkit-independent application controller coordinating audio playback, library indexing,
 /// playlists, queue/shuffle/repeat, instant search, 10-band EQ, theme settings, off-thread
 /// waveform & high-res artwork jobs, and OS media controls.
@@ -255,10 +272,14 @@ pub struct AppController {
     pending_waveform: Arc<Mutex<Option<PendingWaveform>>>,
     artwork_generation: u64,
     pending_artwork: Arc<Mutex<Option<PendingArtwork>>>,
-    /// Thumbnail hashes whose high-res cover is being prefetched for the queue neighbours.
-    neighbor_artwork_inflight: Arc<Mutex<HashSet<String>>>,
+    /// Thumbnail hashes whose high-res cover could not be extracted, so they are not retried.
+    neighbor_artwork_failed: Arc<Mutex<HashSet<String>>>,
     /// Set by a finished neighbour prefetch so the next tick republishes the queue.
     neighbor_artwork_ready: Arc<AtomicBool>,
+    waveform_worker: LatestJobWorker,
+    artwork_worker: LatestJobWorker,
+    neighbor_artwork_worker: LatestJobWorker,
+    pending_load: Option<PendingLoad>,
     media_session: MediaSessionCoordinator,
     eq_bank: EqProfileBank,
     current_eq_preamp: f32,
@@ -472,6 +493,7 @@ impl AppController {
             glow_hover_strength,
             waveform_revision: 1,
             waveform_loading: false,
+            track_loading: false,
             media_backend_name,
         };
 
@@ -482,8 +504,12 @@ impl AppController {
             pending_waveform: Arc::new(Mutex::new(None)),
             artwork_generation: 0,
             pending_artwork: Arc::new(Mutex::new(None)),
-            neighbor_artwork_inflight: Arc::new(Mutex::new(HashSet::new())),
+            neighbor_artwork_failed: Arc::new(Mutex::new(HashSet::new())),
             neighbor_artwork_ready: Arc::new(AtomicBool::new(false)),
+            waveform_worker: LatestJobWorker::new("music-waveform-worker"),
+            artwork_worker: LatestJobWorker::new("music-artwork-worker"),
+            neighbor_artwork_worker: LatestJobWorker::new("music-artwork-prefetch"),
+            pending_load: None,
             media_session,
             eq_bank,
             current_eq_preamp,
@@ -645,7 +671,7 @@ impl AppController {
     pub fn play(&mut self) {
         self.eof_handled = false;
         let result = match self.engine.as_ref() {
-            Some(engine) => engine.play().map_err(|e| e.to_string()),
+            Some(engine) => engine.play_nonblocking().map_err(|e| e.to_string()),
             None => Err("Audio output engine is not initialized.".to_string()),
         };
         match result {
@@ -655,9 +681,11 @@ impl AppController {
         self.sync_state();
     }
 
+    // Transport calls don't wait for the audio device to start or stop (tens of milliseconds
+    // in CoreAudio); the engine reports the new state at once and any error via `sync_state`.
     pub fn pause(&mut self) {
         if let Some(engine) = self.engine.as_ref() {
-            if let Err(err) = engine.pause() {
+            if let Err(err) = engine.pause_nonblocking() {
                 self.state.error_message = err.to_string();
             }
         }
@@ -667,7 +695,7 @@ impl AppController {
     pub fn stop(&mut self) {
         self.eof_handled = false;
         if let Some(engine) = self.engine.as_ref() {
-            if let Err(err) = engine.stop() {
+            if let Err(err) = engine.stop_nonblocking() {
                 self.state.error_message = err.to_string();
             }
         }
@@ -681,7 +709,7 @@ impl AppController {
         self.eof_handled = false;
         let result = match self.engine.as_ref() {
             Some(engine) => engine
-                .toggle_play_pause()
+                .toggle_play_pause_nonblocking()
                 .map(|_| ())
                 .map_err(|e| e.to_string()),
             None => Err("Audio output engine is not initialized.".to_string()),
@@ -736,7 +764,8 @@ impl AppController {
     }
 
     pub fn seek_to(&mut self, position_secs: f64) {
-        if !self.state.has_track {
+        // Nothing to seek in until the engine has opened the track's file.
+        if !self.state.has_track || self.pending_load.is_some() {
             return;
         }
         self.eof_handled = false;
@@ -845,15 +874,30 @@ impl AppController {
         let mut should_auto_advance = false;
 
         if let Some(snapshot) = self.engine.as_ref().map(|e| e.snapshot()) {
+            let load_finished = self
+                .pending_load
+                .as_ref()
+                .is_some_and(|load| load.request_id == snapshot.completed_load_id);
+            if load_finished {
+                if let Some(load) = self.pending_load.take() {
+                    self.finish_track_load(load, &snapshot);
+                }
+            }
+            let loading = self.pending_load.is_some();
+            self.state.track_loading = loading;
+
             self.state.playing = snapshot.state == PlaybackState::Playing;
             self.state.playback_state = snapshot.state;
 
-            if (self.state.position_secs - snapshot.position_secs).abs() > 1e-3 {
-                self.state.position_secs = snapshot.position_secs;
-            }
+            // While loading, keep the provisional position and library duration on screen.
+            if !loading {
+                if (self.state.position_secs - snapshot.position_secs).abs() > 1e-3 {
+                    self.state.position_secs = snapshot.position_secs;
+                }
 
-            if (self.state.duration_secs - snapshot.duration_secs).abs() > 1e-3 {
-                self.state.duration_secs = snapshot.duration_secs;
+                if (self.state.duration_secs - snapshot.duration_secs).abs() > 1e-3 {
+                    self.state.duration_secs = snapshot.duration_secs;
+                }
             }
 
             let reduction_db = if snapshot.limiter_gain < 0.999 {
@@ -871,7 +915,7 @@ impl AppController {
                 }
             }
 
-            if snapshot.eof_reached && !self.eof_handled {
+            if snapshot.eof_reached && !self.eof_handled && !loading {
                 should_auto_advance = true;
             }
         }
@@ -1481,8 +1525,15 @@ impl AppController {
         } else {
             up_next.first_mut()
         };
+        let mut prefetch_jobs = Vec::new();
         for dto in [previous.as_mut(), next].into_iter().flatten() {
-            self.upgrade_to_large_artwork(dto);
+            prefetch_jobs.extend(self.upgrade_to_large_artwork(dto));
+        }
+        // Reading a neighbour's cover reads its audio file, which for iCloud Drive files means
+        // downloading it. Wait until the current track has loaded so that download goes first;
+        // `finish_track_load` republishes the queue, which brings the UI back here.
+        if self.pending_load.is_none() {
+            self.neighbor_artwork_worker.replace(prefetch_jobs);
         }
 
         QueueStateDto {
@@ -1942,133 +1993,125 @@ impl AppController {
     // Internal Helpers: Waveform, Artwork, OS Media Controls, Persistence
     // -------------------------------------------------------------------------
 
-    fn start_waveform_extraction(&mut self, path: PathBuf) {
-        let next_gen = self.waveform_generation.wrapping_add(1);
-        self.waveform_generation = next_gen;
+    /// Clears the current waveform and stops any extraction still running for an older track.
+    fn reset_waveform(&mut self) {
+        self.waveform_generation = self.waveform_generation.wrapping_add(1);
         self.waveform_peaks.clear();
         if let Ok(mut slot) = self.pending_waveform.lock() {
             *slot = None;
         }
+        self.waveform_worker.cancel();
         self.state.waveform_loading = true;
         self.state.waveform_revision = self.state.waveform_revision.wrapping_add(1);
+    }
 
+    fn start_waveform_extraction(&mut self, path: PathBuf) {
+        self.reset_waveform();
+        let generation = self.waveform_generation;
         let slot = Arc::clone(&self.pending_waveform);
-        let _ = thread::Builder::new()
-            .name("music-waveform-worker".into())
-            .spawn(move || {
-                let peaks = extract_waveform_peaks(&path, DEFAULT_WAVEFORM_BINS)
-                    .ok()
-                    .map(|wf| wf.peaks);
-                if let Ok(mut guard) = slot.lock() {
-                    let is_newer = guard
-                        .as_ref()
-                        .map_or(true, |prev| next_gen >= prev.generation);
-                    if is_newer {
-                        *guard = Some(PendingWaveform {
-                            generation: next_gen,
-                            peaks,
-                        });
-                    }
-                }
-            });
+        self.waveform_worker.replace(vec![Box::new(move |token: &CancelToken| {
+            let peaks = match extract_waveform_peaks_cancellable(
+                &path,
+                DEFAULT_WAVEFORM_BINS,
+                &|| token.is_cancelled(),
+            ) {
+                Ok(wf) => Some(wf.peaks),
+                Err(AudioError::Cancelled) => return,
+                Err(_) => None,
+            };
+            if token.is_cancelled() {
+                return;
+            }
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(PendingWaveform { generation, peaks });
+            }
+        })]);
     }
 
     /// Library thumbnails are only 256 px, far too small for full-screen players or Lock Screen
-    /// artwork on high-DPI displays. Returns the cached high-res path when available, otherwise
-    /// extracts it off-thread and swaps it in on the next `sync_state()` tick.
-    fn request_large_artwork(
-        &mut self,
-        track_path: &Path,
-        thumbnail: Option<&Path>,
-    ) -> Option<PathBuf> {
-        let next_gen = self.artwork_generation.wrapping_add(1);
-        self.artwork_generation = next_gen;
+    /// artwork on high-DPI displays. Returns the cached high-res cover for `thumbnail`, if any.
+    fn cached_large_artwork(thumbnail: &Path) -> Option<PathBuf> {
+        let hash = thumbnail.file_stem()?.to_str()?;
+        let cache = ArtworkCache::new(thumbnail.parent()?.to_path_buf()).ok()?;
+        cache.resolve_large(hash)
+    }
+
+    /// Drops any high-res cover still being extracted for a previous track.
+    fn reset_large_artwork(&mut self) {
+        self.artwork_generation = self.artwork_generation.wrapping_add(1);
         if let Ok(mut slot) = self.pending_artwork.lock() {
             *slot = None;
         }
-
-        let thumbnail = thumbnail?;
-        let hash = thumbnail.file_stem()?.to_str()?;
-        let cache = ArtworkCache::new(thumbnail.parent()?.to_path_buf()).ok()?;
-        if let Some(large) = cache.resolve_large(hash) {
-            return Some(large);
-        }
-
-        let slot = Arc::clone(&self.pending_artwork);
-        let track_path = track_path.to_path_buf();
-        let _ = thread::Builder::new()
-            .name("music-artwork-worker".into())
-            .spawn(move || {
-                let large = extract_track_metadata(&track_path)
-                    .ok()
-                    .and_then(|meta| meta.artwork)
-                    .and_then(|art| cache.store_large(&art.data).ok());
-                if let (Some(done), Ok(mut guard)) = (large, slot.lock()) {
-                    let url = path_to_file_url(&done.path);
-                    *guard = Some(PendingArtwork {
-                        generation: next_gen,
-                        path: done.path,
-                        url,
-                    });
-                }
-            });
-        None
+        self.artwork_worker.cancel();
     }
 
-    /// Points `dto` at its cached high-res cover, or prefetches that cover off-thread and
-    /// republishes the queue once it is ready (see `sync_state`).
-    fn upgrade_to_large_artwork(&self, dto: &mut SongDto) {
-        let Some(thumbnail) = dto.artwork_path.as_deref() else {
-            return;
-        };
-        let Some(hash) = thumbnail.file_stem().and_then(|s| s.to_str()) else {
-            return;
-        };
+    /// Extracts the high-res cover off-thread; `sync_state()` swaps it in once it is ready.
+    fn start_large_artwork_extraction(&mut self, track_path: PathBuf, thumbnail: &Path) {
         let Some(cache) = thumbnail
             .parent()
             .and_then(|dir| ArtworkCache::new(dir.to_path_buf()).ok())
         else {
             return;
         };
-        if let Some(large) = cache.resolve_large(hash) {
+        let generation = self.artwork_generation;
+        let slot = Arc::clone(&self.pending_artwork);
+        self.artwork_worker.replace(vec![Box::new(move |token: &CancelToken| {
+            let large = extract_track_metadata(&track_path)
+                .ok()
+                .and_then(|meta| meta.artwork)
+                .and_then(|art| cache.store_large(&art.data).ok());
+            if token.is_cancelled() {
+                return;
+            }
+            if let (Some(done), Ok(mut guard)) = (large, slot.lock()) {
+                let url = path_to_file_url(&done.path);
+                *guard = Some(PendingArtwork {
+                    generation,
+                    path: done.path,
+                    url,
+                });
+            }
+        })]);
+    }
+
+    /// Points `dto` at its cached high-res cover, or returns a job that extracts that cover
+    /// off-thread and flags the queue for republishing once it is ready (see `sync_state`).
+    fn upgrade_to_large_artwork(&self, dto: &mut SongDto) -> Option<Job> {
+        let thumbnail = dto.artwork_path.as_deref()?;
+        let hash = thumbnail.file_stem().and_then(|s| s.to_str())?.to_string();
+        let cache = thumbnail
+            .parent()
+            .and_then(|dir| ArtworkCache::new(dir.to_path_buf()).ok())?;
+        if let Some(large) = cache.resolve_large(&hash) {
             dto.artwork_url = path_to_file_url(&large);
-            return;
+            return None;
+        }
+        if self
+            .neighbor_artwork_failed
+            .lock()
+            .map_or(true, |failed| failed.contains(&hash))
+        {
+            return None;
         }
 
-        let hash = hash.to_string();
-        let Ok(mut inflight) = self.neighbor_artwork_inflight.lock() else {
-            return;
-        };
-        if !inflight.insert(hash.clone()) {
-            return;
-        }
-        drop(inflight);
-
-        let inflight = Arc::clone(&self.neighbor_artwork_inflight);
+        let failed = Arc::clone(&self.neighbor_artwork_failed);
         let ready = Arc::clone(&self.neighbor_artwork_ready);
         let track_path = PathBuf::from(&dto.absolute_path);
-        let job_hash = hash.clone();
-        let spawned = thread::Builder::new()
-            .name("music-artwork-prefetch".into())
-            .spawn(move || {
-                let stored = extract_track_metadata(&track_path)
-                    .ok()
-                    .and_then(|meta| meta.artwork)
-                    .and_then(|art| cache.store_large(&art.data).ok())
-                    .is_some();
-                // Left in the set on failure so a cover that cannot be extracted is not retried.
-                if stored {
-                    if let Ok(mut set) = inflight.lock() {
-                        set.remove(&job_hash);
-                    }
-                    ready.store(true, Ordering::Release);
-                }
-            });
-        if spawned.is_err() {
-            if let Ok(mut set) = self.neighbor_artwork_inflight.lock() {
-                set.remove(&hash);
+        Some(Box::new(move |_: &CancelToken| {
+            if cache.resolve_large(&hash).is_some() {
+                return;
             }
-        }
+            let stored = extract_track_metadata(&track_path)
+                .ok()
+                .and_then(|meta| meta.artwork)
+                .and_then(|art| cache.store_large(&art.data).ok())
+                .is_some();
+            if stored {
+                ready.store(true, Ordering::Release);
+            } else if let Ok(mut set) = failed.lock() {
+                set.insert(hash);
+            }
+        }))
     }
 
     fn drain_os_media_events(&mut self) -> bool {
@@ -2143,53 +2186,143 @@ impl AppController {
         }
     }
 
+    /// Switches to the track at `path` and starts loading it without blocking the caller.
+    ///
+    /// The engine opens the file on its loader thread; until then the UI shows the library's
+    /// metadata for it. `sync_state` picks up the result (see [`Self::finish_track_load`]).
     fn load_and_play_path(&mut self, path: &Path, track_id: Option<Uuid>) -> bool {
         self.eof_handled = false;
 
-        let load_and_play = match self.engine.as_ref() {
-            Some(engine) => match engine.load_file(path) {
-                Ok(info) => match engine.play() {
-                    Ok(()) => Ok(info),
-                    Err(err) => Err(err.to_string()),
-                },
-                Err(err) => Err(err.to_string()),
-            },
+        // Only reads file metadata, which never triggers an iCloud Drive download.
+        if let Err(err) = std::fs::metadata(path) {
+            self.state.error_message = AudioError::Io {
+                path: Some(path.to_path_buf()),
+                source: err,
+            }
+            .to_string();
+            self.sync_state();
+            return false;
+        }
+
+        let request = match self.engine.as_ref() {
+            Some(engine) => engine
+                .load_file_async(path, true)
+                .map_err(|err| err.to_string()),
             None => Err("Audio output engine is not initialized.".to_string()),
         };
-
-        match load_and_play {
-            Ok(info) => {
-                let artwork_path = self
-                    .library
-                    .as_ref()
-                    .and_then(|svc| svc.artwork_for_file(path));
-                let effective_artwork_path = self
-                    .request_large_artwork(path, artwork_path.as_deref())
-                    .or_else(|| artwork_path.clone());
-                let artwork_url = effective_artwork_path
-                    .as_deref()
-                    .map(path_to_file_url)
-                    .unwrap_or_default();
-                let accents = artwork_path.as_deref().and_then(extract_artwork_accents);
-                let (accent, accent_alt) = accents
-                    .map(|a| (a.primary.to_hex(), a.secondary.to_hex()))
-                    .unwrap_or_default();
-                self.state.artwork_accent = accent;
-                self.state.artwork_accent_alt = accent_alt;
-                self.state.current_artwork_path = effective_artwork_path;
-                self.state.current_track_id = track_id.map(|u| u.to_string()).unwrap_or_default();
-                self.apply_track_info(path, &info, &artwork_url);
-                self.start_waveform_extraction(path.to_path_buf());
-                self.state.error_message.clear();
-                self.sync_state();
-                self.sync_os_media_controls(true);
-                true
-            }
+        let request_id = match request {
+            Ok(id) => id,
             Err(msg) => {
                 self.state.error_message = msg;
                 self.sync_state();
-                false
+                return false;
             }
+        };
+
+        // Stop work for the previous track before anything else reads files.
+        self.neighbor_artwork_worker.cancel();
+        self.reset_large_artwork();
+        self.reset_waveform();
+
+        let entry = self
+            .library
+            .as_ref()
+            .and_then(|svc| svc.track_for_file(path));
+        let thumbnail = entry.as_ref().and_then(|e| e.artwork_path.clone());
+        let cached_large = thumbnail.as_deref().and_then(Self::cached_large_artwork);
+        let large_artwork_source = match cached_large {
+            Some(_) => None,
+            None => thumbnail.clone(),
+        };
+        let effective_artwork_path = cached_large.or_else(|| thumbnail.clone());
+        let artwork_url = effective_artwork_path
+            .as_deref()
+            .map(path_to_file_url)
+            .unwrap_or_default();
+        let accents = thumbnail.as_deref().and_then(extract_artwork_accents);
+        let (accent, accent_alt) = accents
+            .map(|a| (a.primary.to_hex(), a.secondary.to_hex()))
+            .unwrap_or_default();
+        self.state.artwork_accent = accent;
+        self.state.artwork_accent_alt = accent_alt;
+        self.state.current_artwork_path = effective_artwork_path;
+        self.state.current_track_id = track_id.map(|u| u.to_string()).unwrap_or_default();
+
+        let fallback_title = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Untitled Track")
+            .to_string();
+        let (title, artist, album, duration_secs) = match entry.as_ref() {
+            Some(e) => (
+                Some(e.track.title.clone()).filter(|s| !s.is_empty()),
+                Some(e.track.artist.clone()).filter(|s| !s.is_empty()),
+                e.track.album.clone(),
+                e.track.duration_secs as f64,
+            ),
+            None => (None, None, String::new(), 0.0),
+        };
+        self.state.has_track = true;
+        self.state.current_title = title.unwrap_or(fallback_title);
+        self.state.current_artist = artist.unwrap_or_else(|| "Unknown Artist".to_string());
+        self.state.current_album = album;
+        self.state.current_file_path = path.to_string_lossy().into_owned();
+        self.state.current_format = String::new();
+        self.state.current_artwork_url = artwork_url.clone();
+        self.state.sample_rate = 0;
+        self.state.channels = 0;
+        self.state.duration_secs = duration_secs;
+        self.state.position_secs = 0.0;
+        self.state.error_message.clear();
+
+        self.pending_load = Some(PendingLoad {
+            request_id,
+            path: path.to_path_buf(),
+            from_library: entry.is_some(),
+            artwork_url,
+            large_artwork_source,
+        });
+
+        self.sync_state();
+        self.sync_os_media_controls(true);
+        true
+    }
+
+    /// Applies the result of an asynchronous track load reported by the engine snapshot.
+    fn finish_track_load(&mut self, load: PendingLoad, snapshot: &PlaybackSnapshot) {
+        if let Some(err) = snapshot.completed_load_error.as_ref() {
+            self.state.error_message = err.clone();
+            self.state.waveform_loading = false;
+            self.state.waveform_revision = self.state.waveform_revision.wrapping_add(1);
+            return;
+        }
+
+        if let Some(info) = snapshot.track_info.as_ref() {
+            if load.from_library {
+                self.apply_audio_info(info);
+            } else {
+                self.apply_track_info(&load.path, info, &load.artwork_url);
+            }
+        }
+
+        // The file is local now, so these reads no longer compete with the load.
+        if let Some(thumbnail) = load.large_artwork_source.as_deref() {
+            self.start_large_artwork_extraction(load.path.clone(), thumbnail);
+        }
+        self.start_waveform_extraction(load.path);
+        // Republish the queue so the UI asks for it again and neighbour covers get prefetched.
+        self.notify_queue_changed();
+        self.sync_os_media_controls(true);
+    }
+
+    /// Applies the decoder's technical details without touching title/artist/album.
+    fn apply_audio_info(&mut self, info: &TrackAudioInfo) {
+        self.state.current_format = info.codec_name.clone();
+        self.state.sample_rate = info.sample_rate;
+        self.state.channels = info.channels as u16;
+        if let Some(duration) = info.duration_secs {
+            self.state.duration_secs = duration;
         }
     }
 
@@ -2217,12 +2350,9 @@ impl AppController {
         self.state.current_artist = artist.to_string();
         self.state.current_album = album.to_string();
         self.state.current_file_path = path.to_string_lossy().into_owned();
-        self.state.current_format = info.codec_name.clone();
         self.state.current_artwork_url = artwork_url.to_string();
-        self.state.sample_rate = info.sample_rate;
-        self.state.channels = info.channels as u16;
-        self.state.duration_secs = info.duration_secs.unwrap_or(0.0);
-        self.state.position_secs = 0.0;
+        self.state.duration_secs = 0.0;
+        self.apply_audio_info(info);
     }
 
     fn domain_tracks(&self) -> Vec<Track> {

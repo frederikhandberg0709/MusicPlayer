@@ -88,9 +88,38 @@ Rectangle {
         return result
     }
 
+    // What the list shows. Resetting the model recreates every row delegate, and the queue
+    // changes on every skip, so: a hidden panel keeps no rows and builds them once when shown,
+    // and a visible one applies the first change at once and then at most one per 250 ms while
+    // the user skips through tracks, plus a final one when they stop.
+    property var shownRows: []
+    function syncShownRows() {
+        var target = visible ? rows : []
+        if (shownRows !== target)
+            shownRows = target
+    }
+    onRowsChanged: {
+        if (!rowsSettle.running)
+            syncShownRows()
+        rowsSettle.restart()
+    }
+    onVisibleChanged: syncShownRows()
+    Component.onCompleted: syncShownRows()
+    Timer {
+        id: rowsSettle
+        interval: 250
+        onTriggered: root.syncShownRows()
+    }
+
     // `from`/`to` are flat row indices (remove-then-insert). Whichever side of the divider
     // the row lands on is the section it moves to.
     function commitMove(from, to) {
+        // `from`/`to` index the rows on screen; if those lag the queue (a skip in the last
+        // 250 ms), they would point at the wrong tracks, so drop the move and catch up instead.
+        if (shownRows !== rows) {
+            syncShownRows()
+            return
+        }
         var divider = upNextItems.length
         var fromUpNext = from < divider
         var fromIndex = fromUpNext ? from : from - divider - 1
@@ -265,7 +294,7 @@ Rectangle {
             clip: true
             spacing: 4
             cacheBuffer: 960
-            model: root.rows
+            model: root.shownRows
             boundsBehavior: Flickable.StopAtBounds
             rebound: Transition { NumberAnimation { properties: "x,y"; duration: 420; easing.type: Easing.OutQuint } }
             Component.onCompleted: ScrollPhysics.installOverscrollFilter(queueList)

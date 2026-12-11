@@ -235,6 +235,11 @@ FocusScope {
         anchors.topMargin: 3
         anchors.bottomMargin: 3
 
+        // Rasterize on the canvas's own thread: the bars are redrawn every frame while they
+        // morph, the playhead glides and the cover colours fade, and painting them on the GUI
+        // thread made that its biggest cost when skipping through tracks.
+        renderStrategy: Canvas.Threaded
+
         onWidthChanged: requestPaint()
         onHeightChanged: requestPaint()
 

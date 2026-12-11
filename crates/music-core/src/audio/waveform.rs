@@ -26,8 +26,21 @@ pub fn extract_waveform_peaks(
     path: impl AsRef<Path>,
     bins: usize,
 ) -> Result<WaveformPeaks, AudioError> {
+    extract_waveform_peaks_cancellable(path, bins, &|| false)
+}
+
+/// Like [`extract_waveform_peaks`], but polls `is_cancelled` between decoded packets and
+/// returns [`AudioError::Cancelled`] as soon as it reports `true`.
+pub fn extract_waveform_peaks_cancellable(
+    path: impl AsRef<Path>,
+    bins: usize,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<WaveformPeaks, AudioError> {
+    if is_cancelled() {
+        return Err(AudioError::Cancelled);
+    }
     let mut decoder = AudioDecoder::open_path(path)?;
-    extract_waveform_peaks_from_decoder(&mut decoder, bins)
+    extract_peaks(&mut decoder, bins, is_cancelled)
 }
 
 /// Extracts normalized waveform peaks from an already-opened [`AudioDecoder`].
@@ -35,15 +48,23 @@ pub fn extract_waveform_peaks_from_decoder(
     decoder: &mut AudioDecoder,
     bins: usize,
 ) -> Result<WaveformPeaks, AudioError> {
+    extract_peaks(decoder, bins, &|| false)
+}
+
+fn extract_peaks(
+    decoder: &mut AudioDecoder,
+    bins: usize,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<WaveformPeaks, AudioError> {
     let bin_count = bins.clamp(1, MAX_WAVEFORM_BINS);
     let info = decoder.info().clone();
     let sample_rate = info.sample_rate.max(1);
     let known_total_frames = info.total_frames.filter(|&f| f > 0);
 
     if let Some(total_frames) = known_total_frames {
-        extract_with_known_length(decoder, bin_count, total_frames, sample_rate)
+        extract_with_known_length(decoder, bin_count, total_frames, sample_rate, is_cancelled)
     } else {
-        extract_with_unknown_length(decoder, bin_count, sample_rate)
+        extract_with_unknown_length(decoder, bin_count, sample_rate, is_cancelled)
     }
 }
 
@@ -52,6 +73,7 @@ fn extract_with_known_length(
     bins: usize,
     total_frames: u64,
     sample_rate: u32,
+    is_cancelled: &dyn Fn() -> bool,
 ) -> Result<WaveformPeaks, AudioError> {
     let mut bin_peak = vec![0.0_f32; bins];
     let mut bin_sq_sum = vec![0.0_f64; bins];
@@ -63,6 +85,9 @@ fn extract_with_known_length(
     let mut decoded_frames = 0_u64;
 
     while let Some(packet) = decoder.next_packet()? {
+        if is_cancelled() {
+            return Err(AudioError::Cancelled);
+        }
         let channels = packet.channels.max(1);
         let frames = packet.frames();
         if frames == 0 {
@@ -122,6 +147,7 @@ fn extract_with_unknown_length(
     decoder: &mut AudioDecoder,
     bins: usize,
     sample_rate: u32,
+    is_cancelled: &dyn Fn() -> bool,
 ) -> Result<WaveformPeaks, AudioError> {
     const BLOCK_FRAMES: usize = 1024;
     let mut blocks: Vec<f32> = Vec::with_capacity(bins * 4);
@@ -131,6 +157,9 @@ fn extract_with_unknown_length(
     let mut decoded_frames = 0_u64;
 
     while let Some(packet) = decoder.next_packet()? {
+        if is_cancelled() {
+            return Err(AudioError::Cancelled);
+        }
         let channels = packet.channels.max(1);
         let frames = packet.frames();
         for f in 0..frames {

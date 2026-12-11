@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -58,12 +58,37 @@ pub struct PlaybackSnapshot {
     pub track_info: Option<TrackAudioInfo>,
     pub last_error: Option<String>,
     pub eof_reached: bool,
+    /// `true` while a track requested via [`AudioEngine::load_file_async`] is still being opened.
+    pub loading: bool,
+    /// Id of the most recent asynchronous load that finished (successfully or not), `0` if none.
+    pub completed_load_id: u64,
+    /// Error of the load named by `completed_load_id`, if opening that file failed.
+    pub completed_load_error: Option<String>,
+}
+
+type LoadReply = mpsc::Sender<Result<TrackAudioInfo, AudioError>>;
+type TransportReply = mpsc::Sender<Result<(), AudioError>>;
+
+/// Lets [`AudioEngine::snapshot`] report a non-blocking play/pause/stop right away, before the
+/// worker has finished the (slow) CoreAudio start/stop for it.
+struct TransportIntent {
+    /// Non-blocking transport commands sent but not yet handled by the worker.
+    pending: AtomicU32,
+    /// State the most recent of them asked for.
+    state: AtomicU8,
 }
 
 enum EngineCommand {
-    LoadPath {
-        path: PathBuf,
-        reply: mpsc::Sender<Result<TrackAudioInfo, AudioError>>,
+    /// Stops output for a new track whose file is being opened on the loader thread.
+    BeginLoad {
+        id: u64,
+        autoplay: bool,
+    },
+    /// The loader thread finished opening the file for load request `id`.
+    InstallDecoder {
+        id: u64,
+        result: Result<Box<AudioDecoder>, AudioError>,
+        reply: Option<LoadReply>,
     },
     LoadSource {
         source: Box<dyn MediaSource>,
@@ -71,14 +96,15 @@ enum EngineCommand {
         path: Option<PathBuf>,
         reply: mpsc::Sender<Result<TrackAudioInfo, AudioError>>,
     },
+    // `reply: None` marks a non-blocking command (see `AudioEngine::play_nonblocking`).
     Play {
-        reply: mpsc::Sender<Result<(), AudioError>>,
+        reply: Option<TransportReply>,
     },
     Pause {
-        reply: mpsc::Sender<Result<(), AudioError>>,
+        reply: Option<TransportReply>,
     },
     Stop {
-        reply: mpsc::Sender<Result<(), AudioError>>,
+        reply: Option<TransportReply>,
     },
     Seek {
         position_secs: f64,
@@ -90,6 +116,42 @@ enum EngineCommand {
 struct SharedEngineMetadata {
     track_info: Option<TrackAudioInfo>,
     last_error: Option<String>,
+    completed_load_id: u64,
+    completed_load_error: Option<String>,
+}
+
+/// A file waiting to be opened by the loader thread.
+struct LoadJob {
+    id: u64,
+    path: PathBuf,
+    reply: Option<LoadReply>,
+}
+
+/// Most loader threads that may be opening files at once (see [`LoaderShared`]).
+const MAX_LOADER_THREADS: usize = 3;
+
+/// Latest-wins mailbox between [`AudioEngine`] and its loader threads.
+///
+/// Opening a file can block for a long time (an iCloud Drive file that is not downloaded is
+/// fetched in full by the first `read`), so it happens off the audio worker. Only the newest
+/// request is kept: skipping through ten tracks quickly opens a few files, not ten.
+///
+/// A blocked `read` cannot be interrupted, so when every loader is still busy opening a file
+/// the user already skipped past, another loader thread is started for the new request
+/// instead of making it wait (up to [`MAX_LOADER_THREADS`]). The stale open finishes in the
+/// background and its result is discarded.
+struct LoaderShared {
+    state: Mutex<LoaderState>,
+    wake: Condvar,
+    shutdown: AtomicBool,
+}
+
+struct LoaderState {
+    job: Option<LoadJob>,
+    /// Loader threads alive.
+    threads: usize,
+    /// Loader threads waiting for a job, i.e. not opening a file.
+    idle: usize,
 }
 
 /// Dedicated audio playback engine owning a background decode/resample thread and audio output sink.
@@ -99,6 +161,10 @@ pub struct AudioEngine {
     state_atomic: Arc<AtomicU8>,
     eof_atomic: Arc<AtomicBool>,
     metadata: Arc<Mutex<SharedEngineMetadata>>,
+    loading_atomic: Arc<AtomicBool>,
+    latest_load_id: Arc<AtomicU64>,
+    loader: Arc<LoaderShared>,
+    intent: Arc<TransportIntent>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -133,12 +199,31 @@ impl AudioEngine {
         let metadata = Arc::new(Mutex::new(SharedEngineMetadata {
             track_info: None,
             last_error: None,
+            completed_load_id: 0,
+            completed_load_error: None,
         }));
+        let loading_atomic = Arc::new(AtomicBool::new(false));
+        let latest_load_id = Arc::new(AtomicU64::new(0));
+        let loader = Arc::new(LoaderShared {
+            state: Mutex::new(LoaderState {
+                job: None,
+                threads: 0,
+                idle: 0,
+            }),
+            wake: Condvar::new(),
+            shutdown: AtomicBool::new(false),
+        });
 
         let worker_atomics = Arc::clone(&atomics);
         let worker_state = Arc::clone(&state_atomic);
         let worker_eof = Arc::clone(&eof_atomic);
         let worker_metadata = Arc::clone(&metadata);
+        let worker_loading = Arc::clone(&loading_atomic);
+        let intent = Arc::new(TransportIntent {
+            pending: AtomicU32::new(0),
+            state: AtomicU8::new(PlaybackState::Stopped as u8),
+        });
+        let worker_intent = Arc::clone(&intent);
 
         let worker = thread::Builder::new()
             .name("music-audio-worker".into())
@@ -165,6 +250,8 @@ impl AudioEngine {
                     worker_state,
                     worker_eof,
                     worker_metadata,
+                    worker_loading,
+                    worker_intent,
                 );
                 runner.run(cmd_rx);
             })
@@ -176,20 +263,83 @@ impl AudioEngine {
             state_atomic,
             eof_atomic,
             metadata,
+            loading_atomic,
+            latest_load_id,
+            loader,
+            intent,
             worker: Some(worker),
         }
     }
 
-    /// Loads and probes a local audio file on the worker thread.
+    /// Starts loading a local audio file without waiting for it to be opened.
+    ///
+    /// Output stops immediately. The file is opened on a background loader thread and, if no
+    /// newer load was requested in the meantime, installed on the audio worker; with
+    /// `autoplay` it then starts playing. Returns the request id, which
+    /// [`PlaybackSnapshot::completed_load_id`] reports once the load has finished.
+    pub fn load_file_async(
+        &self,
+        path: impl AsRef<Path>,
+        autoplay: bool,
+    ) -> Result<u64, AudioError> {
+        self.submit_load(path.as_ref().to_path_buf(), autoplay, None)
+    }
+
+    /// Loads and probes a local audio file, blocking until it is opened. Playback stays stopped.
     pub fn load_file(&self, path: impl AsRef<Path>) -> Result<TrackAudioInfo, AudioError> {
         let (tx, rx) = mpsc::channel();
-        self.cmd_tx
-            .send(EngineCommand::LoadPath {
-                path: path.as_ref().to_path_buf(),
-                reply: tx,
-            })
-            .map_err(|_| AudioError::EngineStopped)?;
+        self.submit_load(path.as_ref().to_path_buf(), false, Some(tx))?;
         rx.recv().map_err(|_| AudioError::EngineStopped)?
+    }
+
+    fn submit_load(
+        &self,
+        path: PathBuf,
+        autoplay: bool,
+        reply: Option<LoadReply>,
+    ) -> Result<u64, AudioError> {
+        let id = self.latest_load_id.fetch_add(1, Ordering::AcqRel) + 1;
+        // Sent before the job is posted, so the worker always sees `BeginLoad` for an id before
+        // the loader's `InstallDecoder` for it.
+        self.cmd_tx
+            .send(EngineCommand::BeginLoad { id, autoplay })
+            .map_err(|_| AudioError::EngineStopped)?;
+        let superseded = {
+            let mut state = self
+                .loader
+                .state
+                .lock()
+                .map_err(|_| AudioError::EngineStopped)?;
+            let superseded = state.job.replace(LoadJob { id, path, reply });
+            if state.idle == 0 && state.threads < MAX_LOADER_THREADS && self.spawn_loader() {
+                state.threads += 1;
+            }
+            superseded
+        };
+        self.loader.wake.notify_one();
+        if let Some(old) = superseded {
+            if let Some(reply) = old.reply {
+                let _ = reply.send(Err(AudioError::Superseded));
+            }
+        }
+        Ok(id)
+    }
+
+    /// Starts a loader thread. It is deliberately detached: it may be stuck in a slow `read`
+    /// when the engine is dropped, and app shutdown must not wait for that.
+    fn spawn_loader(&self) -> bool {
+        let shared = Arc::clone(&self.loader);
+        let latest = Arc::clone(&self.latest_load_id);
+        let tx = self.cmd_tx.clone();
+        thread::Builder::new()
+            .name("music-audio-loader".into())
+            .spawn(move || run_loader(shared, latest, tx))
+            .is_ok()
+    }
+
+    /// `true` while a file requested via [`Self::load_file_async`] is still being opened.
+    pub fn is_loading(&self) -> bool {
+        self.loading_atomic.load(Ordering::Acquire)
     }
 
     /// Loads and probes an arbitrary `MediaSource` (used by tests and in-memory streams).
@@ -214,7 +364,7 @@ impl AudioEngine {
     pub fn play(&self) -> Result<(), AudioError> {
         let (tx, rx) = mpsc::channel();
         self.cmd_tx
-            .send(EngineCommand::Play { reply: tx })
+            .send(EngineCommand::Play { reply: Some(tx) })
             .map_err(|_| AudioError::EngineStopped)?;
         rx.recv().map_err(|_| AudioError::EngineStopped)?
     }
@@ -222,7 +372,7 @@ impl AudioEngine {
     pub fn pause(&self) -> Result<(), AudioError> {
         let (tx, rx) = mpsc::channel();
         self.cmd_tx
-            .send(EngineCommand::Pause { reply: tx })
+            .send(EngineCommand::Pause { reply: Some(tx) })
             .map_err(|_| AudioError::EngineStopped)?;
         rx.recv().map_err(|_| AudioError::EngineStopped)?
     }
@@ -243,9 +393,51 @@ impl AudioEngine {
     pub fn stop(&self) -> Result<(), AudioError> {
         let (tx, rx) = mpsc::channel();
         self.cmd_tx
-            .send(EngineCommand::Stop { reply: tx })
+            .send(EngineCommand::Stop { reply: Some(tx) })
             .map_err(|_| AudioError::EngineStopped)?;
         rx.recv().map_err(|_| AudioError::EngineStopped)?
+    }
+
+    /// Starts playback without waiting for the audio device to start (CoreAudio takes tens of
+    /// milliseconds). [`Self::state`] reports `Playing` immediately; a failure is reported
+    /// through [`PlaybackSnapshot::last_error`].
+    pub fn play_nonblocking(&self) -> Result<(), AudioError> {
+        self.send_transport(PlaybackState::Playing, EngineCommand::Play { reply: None })
+    }
+
+    /// Non-blocking [`Self::pause`]; see [`Self::play_nonblocking`].
+    pub fn pause_nonblocking(&self) -> Result<(), AudioError> {
+        self.send_transport(PlaybackState::Paused, EngineCommand::Pause { reply: None })
+    }
+
+    /// Non-blocking [`Self::stop`]; see [`Self::play_nonblocking`].
+    pub fn stop_nonblocking(&self) -> Result<(), AudioError> {
+        self.send_transport(PlaybackState::Stopped, EngineCommand::Stop { reply: None })
+    }
+
+    /// Non-blocking [`Self::toggle_play_pause`]. Rapid repeated toggles alternate correctly
+    /// because the state they read already includes the previous toggle.
+    pub fn toggle_play_pause_nonblocking(&self) -> Result<PlaybackState, AudioError> {
+        match self.state() {
+            PlaybackState::Playing => {
+                self.pause_nonblocking()?;
+                Ok(PlaybackState::Paused)
+            }
+            PlaybackState::Paused | PlaybackState::Stopped => {
+                self.play_nonblocking()?;
+                Ok(PlaybackState::Playing)
+            }
+        }
+    }
+
+    fn send_transport(&self, wanted: PlaybackState, cmd: EngineCommand) -> Result<(), AudioError> {
+        self.intent.state.store(wanted as u8, Ordering::Release);
+        self.intent.pending.fetch_add(1, Ordering::AcqRel);
+        if self.cmd_tx.send(cmd).is_err() {
+            self.intent.pending.fetch_sub(1, Ordering::AcqRel);
+            return Err(AudioError::EngineStopped);
+        }
+        Ok(())
     }
 
     pub fn seek(&self, position_secs: f64) -> Result<f64, AudioError> {
@@ -304,20 +496,31 @@ impl AudioEngine {
     }
 
     pub fn state(&self) -> PlaybackState {
+        if self.intent.pending.load(Ordering::Acquire) > 0 {
+            return PlaybackState::from_u8(self.intent.state.load(Ordering::Acquire));
+        }
         PlaybackState::from_u8(self.state_atomic.load(Ordering::Acquire))
     }
 
     /// Returns a fast, non-blocking snapshot of playback state and position.
     pub fn snapshot(&self) -> PlaybackSnapshot {
+        // Metadata is read before the state atomics: the worker publishes a finished load's id
+        // after its state, so a snapshot that reports the id also reports that state.
+        let (track_info, last_error, completed_load_id, completed_load_error) =
+            match self.metadata.lock() {
+                Ok(guard) => (
+                    guard.track_info.clone(),
+                    guard.last_error.clone(),
+                    guard.completed_load_id,
+                    guard.completed_load_error.clone(),
+                ),
+                Err(_) => (None, None, 0, None),
+            };
+        let loading = self.loading_atomic.load(Ordering::Acquire);
         let state = self.state();
         let volume = self.atomics.volume();
         let playback_speed = self.atomics.speed();
         let played_frames = self.atomics.played_source_frame.load(Ordering::Acquire);
-
-        let (track_info, last_error) = match self.metadata.lock() {
-            Ok(guard) => (guard.track_info.clone(), guard.last_error.clone()),
-            Err(_) => (None, None),
-        };
 
         let duration_secs = track_info
             .as_ref()
@@ -353,12 +556,70 @@ impl AudioEngine {
             track_info,
             last_error,
             eof_reached,
+            loading,
+            completed_load_id,
+            completed_load_error,
+        }
+    }
+}
+
+fn run_loader(
+    shared: Arc<LoaderShared>,
+    latest_load_id: Arc<AtomicU64>,
+    cmd_tx: mpsc::Sender<EngineCommand>,
+) {
+    loop {
+        let job = {
+            let Ok(mut state) = shared.state.lock() else {
+                return;
+            };
+            state.idle += 1;
+            loop {
+                if shared.shutdown.load(Ordering::Acquire) {
+                    state.idle -= 1;
+                    state.threads -= 1;
+                    return;
+                }
+                if let Some(job) = state.job.take() {
+                    state.idle -= 1;
+                    break job;
+                }
+                state = match shared.wake.wait(state) {
+                    Ok(guard) => guard,
+                    Err(_) => return,
+                };
+            }
+        };
+
+        // A newer request may have been posted while this one waited; skip the file I/O then.
+        if job.id != latest_load_id.load(Ordering::Acquire) {
+            if let Some(reply) = job.reply {
+                let _ = reply.send(Err(AudioError::Superseded));
+            }
+            continue;
+        }
+
+        let result = AudioDecoder::open_path(&job.path).map(Box::new);
+        if cmd_tx
+            .send(EngineCommand::InstallDecoder {
+                id: job.id,
+                result,
+                reply: job.reply,
+            })
+            .is_err()
+        {
+            return;
         }
     }
 }
 
 impl Drop for AudioEngine {
     fn drop(&mut self) {
+        self.loader.shutdown.store(true, Ordering::Release);
+        if let Ok(mut state) = self.loader.state.lock() {
+            state.job.take();
+        }
+        self.loader.wake.notify_all();
         let _ = self.cmd_tx.send(EngineCommand::Shutdown);
         if let Some(handle) = self.worker.take() {
             let _ = handle.join();
@@ -373,7 +634,13 @@ struct AudioWorker {
     state_atomic: Arc<AtomicU8>,
     eof_atomic: Arc<AtomicBool>,
     metadata: Arc<Mutex<SharedEngineMetadata>>,
+    loading_atomic: Arc<AtomicBool>,
+    intent: Arc<TransportIntent>,
     state: PlaybackState,
+    /// Id of the asynchronous load in progress, `0` when none.
+    loading_id: u64,
+    /// Whether the track being loaded should start playing once it is opened.
+    autoplay: bool,
     decoder: Option<AudioDecoder>,
     resampler: StreamingResampler,
     pending_chunks: VecDeque<AudioChunk>,
@@ -385,6 +652,7 @@ struct AudioWorker {
 }
 
 impl AudioWorker {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         sink: Box<dyn AudioSink>,
         prod: HeapProd<AudioChunk>,
@@ -392,6 +660,8 @@ impl AudioWorker {
         state_atomic: Arc<AtomicU8>,
         eof_atomic: Arc<AtomicBool>,
         metadata: Arc<Mutex<SharedEngineMetadata>>,
+        loading_atomic: Arc<AtomicBool>,
+        intent: Arc<TransportIntent>,
     ) -> Self {
         let out_channels = sink.spec().channels.max(1);
         Self {
@@ -401,7 +671,11 @@ impl AudioWorker {
             state_atomic,
             eof_atomic,
             metadata,
+            loading_atomic,
+            intent,
             state: PlaybackState::Stopped,
+            loading_id: 0,
+            autoplay: false,
             decoder: None,
             resampler: StreamingResampler::new(out_channels),
             pending_chunks: VecDeque::new(),
@@ -460,9 +734,14 @@ impl AudioWorker {
 
     fn handle_command(&mut self, cmd: EngineCommand) -> bool {
         match cmd {
-            EngineCommand::LoadPath { path, reply } => {
-                let res = self.load_decoder(AudioDecoder::open_path(&path));
-                let _ = reply.send(res);
+            EngineCommand::BeginLoad { id, autoplay } => {
+                self.begin_load(id, autoplay);
+            }
+            EngineCommand::InstallDecoder { id, result, reply } => {
+                let res = self.finish_load(id, result);
+                if let Some(reply) = reply {
+                    let _ = reply.send(res);
+                }
             }
             EngineCommand::LoadSource {
                 source,
@@ -470,6 +749,7 @@ impl AudioWorker {
                 path,
                 reply,
             } => {
+                self.cancel_pending_load();
                 let res = self.load_decoder(AudioDecoder::open_media_source(
                     source,
                     hint_ext.as_deref(),
@@ -477,17 +757,31 @@ impl AudioWorker {
                 ));
                 let _ = reply.send(res);
             }
+            // While a track is loading, transport commands only change whether it will start
+            // playing once it is opened.
+            EngineCommand::Play { reply } if self.loading_id != 0 => {
+                self.autoplay = true;
+                self.publish_state();
+                self.finish_transport(reply, Ok(()));
+            }
+            EngineCommand::Pause { reply } | EngineCommand::Stop { reply }
+                if self.loading_id != 0 =>
+            {
+                self.autoplay = false;
+                self.publish_state();
+                self.finish_transport(reply, Ok(()));
+            }
             EngineCommand::Play { reply } => {
                 let res = self.start_playback();
-                let _ = reply.send(res);
+                self.finish_transport(reply, res);
             }
             EngineCommand::Pause { reply } => {
                 let res = self.pause_playback();
-                let _ = reply.send(res);
+                self.finish_transport(reply, res);
             }
             EngineCommand::Stop { reply } => {
                 let res = self.stop_playback();
-                let _ = reply.send(res);
+                self.finish_transport(reply, res);
             }
             EngineCommand::Seek {
                 position_secs,
@@ -505,6 +799,23 @@ impl AudioWorker {
         true
     }
 
+    /// Replies to a blocking transport command, or settles a non-blocking one: its error goes
+    /// to `last_error`, and the snapshot stops reporting its intended state.
+    fn finish_transport(&mut self, reply: Option<TransportReply>, res: Result<(), AudioError>) {
+        match reply {
+            Some(reply) => {
+                let _ = reply.send(res);
+            }
+            None => {
+                if let Err(err) = res {
+                    self.set_error(Some(err.to_string()));
+                }
+                // After the real state is published, so readers never see a stale one.
+                self.intent.pending.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+    }
+
     fn set_eof_reached(&mut self, value: bool) {
         self.eof_reached = value;
         self.eof_atomic.store(value, Ordering::Release);
@@ -512,7 +823,78 @@ impl AudioWorker {
 
     fn set_state(&mut self, next: PlaybackState) {
         self.state = next;
-        self.state_atomic.store(next as u8, Ordering::Release);
+        self.publish_state();
+    }
+
+    /// Publishes the transport state seen by [`AudioEngine::snapshot`]. While a track is
+    /// loading that is the intended state, so a play/pause button reflects what will happen.
+    fn publish_state(&self) {
+        let visible = if self.loading_id != 0 {
+            if self.autoplay {
+                PlaybackState::Playing
+            } else {
+                PlaybackState::Paused
+            }
+        } else {
+            self.state
+        };
+        self.state_atomic.store(visible as u8, Ordering::Release);
+    }
+
+    /// Stops output and unloads the current track while the next one is opened off-thread.
+    fn begin_load(&mut self, id: u64, autoplay: bool) {
+        self.atomics.playing.store(false, Ordering::Release);
+        let _ = self.sink.pause();
+        self.bump_epoch();
+        self.decoder = None;
+        self.resampler.reset(0);
+        self.decoder_eof = false;
+        self.set_eof_reached(false);
+        self.atomics.played_source_frame.store(0, Ordering::Release);
+        if let Ok(mut guard) = self.metadata.lock() {
+            guard.track_info = None;
+            guard.last_error = None;
+        }
+        self.loading_id = id;
+        self.autoplay = autoplay;
+        self.loading_atomic.store(true, Ordering::Release);
+        self.set_state(PlaybackState::Stopped);
+    }
+
+    /// Installs the decoder opened for load `id`, unless a newer load has superseded it.
+    fn finish_load(
+        &mut self,
+        id: u64,
+        result: Result<Box<AudioDecoder>, AudioError>,
+    ) -> Result<TrackAudioInfo, AudioError> {
+        if id != self.loading_id {
+            return Err(AudioError::Superseded);
+        }
+
+        // `loading_id` stays set until the end so the published state keeps showing the
+        // intended one instead of flickering through `Stopped` before playback starts.
+        let error = result.as_ref().err().map(|err| err.to_string());
+        let res = self.load_decoder(result.map(|decoder| *decoder));
+        if res.is_ok() && self.autoplay {
+            if let Err(err) = self.start_playback() {
+                self.set_error(Some(err.to_string()));
+            }
+        }
+        self.cancel_pending_load();
+
+        // Written last: a snapshot that sees this id also sees the final state and track info.
+        if let Ok(mut guard) = self.metadata.lock() {
+            guard.completed_load_id = id;
+            guard.completed_load_error = error;
+        }
+        res
+    }
+
+    fn cancel_pending_load(&mut self) {
+        self.loading_id = 0;
+        self.autoplay = false;
+        self.loading_atomic.store(false, Ordering::Release);
+        self.publish_state();
     }
 
     fn set_error(&self, err: Option<String>) {
