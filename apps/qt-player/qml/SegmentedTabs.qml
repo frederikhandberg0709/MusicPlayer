@@ -6,6 +6,11 @@ import QtQuick.Effects
 Rectangle {
     id: root
 
+    // Animations stay off until the first layout pass so the highlight
+    // doesn't sweep in from x=0 when the view appears.
+    property bool _animate: false
+    Component.onCompleted: Qt.callLater(function() { root._animate = true })
+
     required property var theme
     property var model: []
     property int currentIndex: 0
@@ -35,8 +40,15 @@ Rectangle {
             GradientStop { position: 0.0; color: root.theme.accent }
             GradientStop { position: 1.0; color: root.theme.accentAlt }
         }
-        Behavior on x { NumberAnimation { duration: 260; easing.type: Easing.OutBack; easing.overshoot: 1.1 } }
-        Behavior on width { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+        // Same curve for x and width so both edges travel together, no overshoot.
+        Behavior on x {
+            enabled: root._animate
+            NumberAnimation { duration: 240; easing.type: Easing.OutQuart }
+        }
+        Behavior on width {
+            enabled: root._animate
+            NumberAnimation { duration: 240; easing.type: Easing.OutQuart }
+        }
 
         layer.enabled: true
         layer.effect: MultiEffect {
@@ -64,8 +76,12 @@ Rectangle {
                 required property int index
                 required property string modelData
                 readonly property bool selected: root.currentIndex === index
+                readonly property bool hovered: tabMouse.containsMouse
+                readonly property bool pressed: tabMouse.pressed
 
-                width: tabLabel.implicitWidth + 32
+                // Size from the bold metrics so the tab doesn't change width
+                // (and nudge its neighbours) when the weight flips on selection.
+                width: Math.ceil(boldMetrics.advanceWidth) + 32
                 height: root.height - 8
                 activeFocusOnTab: true
 
@@ -76,22 +92,45 @@ Rectangle {
                 Keys.onSpacePressed: root.activated(index)
                 Keys.onReturnPressed: root.activated(index)
 
+                TextMetrics {
+                    id: boldMetrics
+                    font.family: tabLabel.font.family
+                    font.pixelSize: 13
+                    font.weight: Font.DemiBold
+                    text: tab.modelData
+                }
+
+                // Hover / press pill for unselected tabs. Fades in rather than
+                // snapping, and dips slightly on press for tactile feedback.
                 Rectangle {
                     anchors.fill: parent
                     radius: height / 2
-                    color: !tab.selected && tabMouse.containsMouse ? root.theme.bgHover : "transparent"
-                    border.color: tab.activeFocus ? root.theme.focusRing : "transparent"
-                    border.width: tab.activeFocus ? 2 : 0
+                    color: tab.pressed ? root.theme.bgPressed : root.theme.bgHover
+                    opacity: !tab.selected && (tab.hovered || tab.pressed) ? 1 : 0
+                    scale: tab.pressed && !tab.selected ? 0.96 : 1
+                    Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+                    Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                    Behavior on color { ColorAnimation { duration: 100 } }
+                }
+
+                // Focus ring
+                Rectangle {
+                    anchors.fill: parent
+                    radius: height / 2
+                    color: "transparent"
+                    border.color: root.theme.focusRing
+                    border.width: 2
+                    visible: tab.activeFocus
                 }
 
                 Label {
                     id: tabLabel
                     anchors.centerIn: parent
                     text: tab.modelData
-                    color: tab.selected ? root.theme.textOnAccent : (tabMouse.containsMouse ? root.theme.textPrimary : root.theme.textSecondary)
+                    color: tab.selected ? root.theme.textOnAccent : (tab.hovered ? root.theme.textPrimary : root.theme.textSecondary)
                     font.pixelSize: 13
                     font.weight: tab.selected ? Font.DemiBold : Font.Medium
-                    Behavior on color { ColorAnimation { duration: 160 } }
+                    Behavior on color { ColorAnimation { duration: 180; easing.type: Easing.OutCubic } }
                 }
 
                 MouseArea {
