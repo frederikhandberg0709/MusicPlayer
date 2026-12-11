@@ -89,7 +89,8 @@ Item {
             contentWidth: width
             contentHeight: settingsContent.implicitHeight
             flickableDirection: Flickable.VerticalFlick
-            boundsBehavior: Flickable.StopAtBounds
+            boundsBehavior: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? Flickable.DragAndOvershootBounds : Flickable.StopAtBounds
+            rebound: Transition { NumberAnimation { properties: "x,y"; duration: 420; easing.type: Easing.OutQuint } }
             Component.onCompleted: ScrollPhysics.installOverscrollFilter(settingsFlick)
 
             ColumnLayout {

@@ -3,6 +3,15 @@ name = "music-qt-player"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "music_qt_player"
+path = "src/lib.rs"
+crate-type = ["rlib", "staticlib"]
+
+[[bin]]
+name = "music-qt-player"
+path = "src/main.rs"
+
 [dependencies]
 music-core = { path = "../../crates/music-core" }
 cxx = "1"

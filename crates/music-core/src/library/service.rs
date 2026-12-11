@@ -593,17 +593,29 @@ impl LibraryWorker {
         settings: Arc<RwLock<AppSettings>>,
         playlists: Arc<RwLock<Vec<Playlist>>>,
     ) -> Self {
-        let tx_guard = Arc::new(Mutex::new(watch_tx));
-        let watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
-            if let Ok(event) = res {
-                if !event.paths.is_empty() {
-                    if let Ok(tx) = tx_guard.lock() {
-                        let _ = tx.send(LibraryCommand::FsPaths(event.paths));
+        // On iOS, `notify::recommended_watcher` falls back to `kqueue`, which opens one
+        // file descriptor per watched file and quickly exhausts iOS's 256-FD process limit
+        // on music folders. Disable live kqueue watching on iOS (manual Rescan / startup
+        // scans handle updates safely).
+        #[cfg(target_os = "ios")]
+        let watcher: Option<RecommendedWatcher> = {
+            let _ = watch_tx;
+            None
+        };
+        #[cfg(not(target_os = "ios"))]
+        let watcher = {
+            let tx_guard = Arc::new(Mutex::new(watch_tx));
+            notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
+                if let Ok(event) = res {
+                    if !event.paths.is_empty() {
+                        if let Ok(tx) = tx_guard.lock() {
+                            let _ = tx.send(LibraryCommand::FsPaths(event.paths));
+                        }
                     }
                 }
-            }
-        })
-        .ok();
+            })
+            .ok()
+        };
 
         Self {
             store,

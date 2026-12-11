@@ -143,6 +143,21 @@ impl AudioEngine {
         let worker = thread::Builder::new()
             .name("music-audio-worker".into())
             .spawn(move || {
+                // On Apple platforms, the UI thread runs at User-Interactive QoS and waits
+                // briefly on load/play replies. Raising this worker to User-Interactive QoS
+                // avoids priority inversions and keeps track starts snappy.
+                #[cfg(any(target_os = "macos", target_os = "ios"))]
+                unsafe {
+                    const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+                    extern "C" {
+                        fn pthread_set_qos_class_self_np(
+                            qos_class: u32,
+                            relative_priority: i32,
+                        ) -> i32;
+                    }
+                    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+                }
+
                 let mut runner = AudioWorker::new(
                     sink,
                     prod,

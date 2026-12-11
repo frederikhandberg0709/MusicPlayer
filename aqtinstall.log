@@ -1,0 +1,8 @@
+2026-12-11 18:26:11,813 - aqt.helper - DEBUG - helper 8404570880 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/mac_x64/ios/qt6_6120/qt6_6120/Updates.xml.sha256
+2026-12-11 18:26:12,043 - aqt.helper - DEBUG - helper 8404570880 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/mac_x64/extensions/qtpdf/6120/ios/Updates.xml.sha256
+2026-12-11 18:26:12,265 - aqt.helper - DEBUG - helper 8404570880 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/mac_x64/extensions/qtwebengine/6120/ios/Updates.xml.sha256
+2026-12-11 18:26:12,379 - aqt.helper - DEBUG - helper 8404570880 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/mac_x64/extensions/qtwebengine/6120/ios/Updates.xml.sha256
+2026-12-11 18:26:12,501 - aqt.helper - DEBUG - helper 8404570880 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/mac_x64/extensions/qtwebengine/6120/ios/Updates.xml.sha256
+2026-12-11 18:26:12,612 - aqt.helper - DEBUG - helper 8404570880 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/mac_x64/extensions/qtwebengine/6120/ios/Updates.xml.sha256
+2026-12-11 18:26:12,736 - aqt.helper - DEBUG - helper 8404570880 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/mac_x64/extensions/qtwebengine/6120/ios/Updates.xml.sha256
+2026-12-11 18:26:13,023 - aqt.helper - DEBUG - helper 8404570880 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/mac_x64/ios/qt6_6120/qt6_6120/Updates.xml.sha256

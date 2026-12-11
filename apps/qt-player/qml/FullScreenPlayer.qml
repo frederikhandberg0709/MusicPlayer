@@ -985,20 +985,20 @@ Rectangle {
                            : ("" + root.player.playbackSpeed)) + "×"
                     active: Math.abs(root.player.playbackSpeed - 1.0) > 0.01
                     tooltip: qsTr("Playback speed")
-                    onClicked: speedMenu.popup(speedButton, 0, -speedMenu.implicitHeight - 6)
+                    onClicked: speedMenu.popup(speedButton, 0, -210)
 
-                    Menu {
+                    ActionMenu {
                         id: speedMenu
-                        Repeater {
-                            model: root.speedOptions
-                            MenuItem {
-                                required property var modelData
-                                text: modelData + "×"
-                                checkable: true
-                                checked: Math.abs(modelData - root.player.playbackSpeed) < 0.02
-                                onTriggered: root.player.applyPlaybackSpeed(modelData)
+                        theme: root.theme
+                        headerTitle: qsTr("Playback Speed")
+                        items: (root.speedOptions || []).map(function(opt) {
+                            return {
+                                text: opt + "×",
+                                checkable: true,
+                                checked: Math.abs(opt - root.player.playbackSpeed) < 0.02,
+                                triggered: function() { root.player.applyPlaybackSpeed(opt) }
                             }
-                        }
+                        })
                     }
                 }
 

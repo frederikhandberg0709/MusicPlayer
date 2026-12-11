@@ -117,96 +117,91 @@ Rectangle {
         upcomingContextMenu.popup(sourceItem, x, y)
     }
 
-    Menu {
+    ActionMenu {
         id: upNextContextMenu
-        popupType: Popup.Native
+        theme: root.theme
         property int contextIndex: -1
         property var contextTrack: null
-
-        // Keep the context values after closing: native (macOS) menus emit `closed`
-        // before `triggered`, so resetting them here would make the action see stale -1/null.
-
-        MenuItem {
-            text: qsTr("Play Now")
-            enabled: upNextContextMenu.contextIndex >= 0
-            onTriggered: player.playQueueIndex(upNextContextMenu.contextIndex)
-        }
-
-        MenuItem {
-            text: qsTr("Add to Playlist...")
-            enabled: upNextContextMenu.contextTrack !== null
-            onTriggered: {
-                if (upNextContextMenu.contextTrack)
-                    root.addToPlaylistRequested(upNextContextMenu.contextTrack.id, upNextContextMenu.contextTrack.title)
+        headerTitle: contextTrack ? (contextTrack.title || "") : ""
+        headerSubtitle: contextTrack ? (contextTrack.artist || "") : ""
+        headerArtworkUrl: contextTrack ? (contextTrack.artworkUrl || "") : ""
+        items: [
+            {
+                text: qsTr("Play Now"),
+                enabled: upNextContextMenu.contextIndex >= 0,
+                triggered: function() { player.playQueueIndex(upNextContextMenu.contextIndex) }
+            },
+            {
+                text: qsTr("Add to Playlist..."),
+                enabled: upNextContextMenu.contextTrack !== null,
+                triggered: function() {
+                    if (upNextContextMenu.contextTrack)
+                        root.addToPlaylistRequested(upNextContextMenu.contextTrack.id, upNextContextMenu.contextTrack.title)
+                }
+            },
+            { separator: true },
+            {
+                text: qsTr("Move Up"),
+                enabled: upNextContextMenu.contextIndex > 0,
+                triggered: function() {
+                    var idx = upNextContextMenu.contextIndex
+                    if (idx > 0)
+                        player.reorderQueue(idx, idx - 1)
+                }
+            },
+            {
+                text: qsTr("Move Down"),
+                enabled: upNextContextMenu.contextIndex >= 0 && upNextContextMenu.contextIndex < (root.queueState.upNext || []).length - 1,
+                triggered: function() {
+                    var idx = upNextContextMenu.contextIndex
+                    if (idx >= 0 && idx < (root.queueState.upNext || []).length - 1)
+                        player.reorderQueue(idx, idx + 1)
+                }
+            },
+            { separator: true },
+            {
+                text: qsTr("Remove from Queue"),
+                enabled: upNextContextMenu.contextIndex >= 0,
+                destructive: true,
+                triggered: function() { player.removeFromQueue(upNextContextMenu.contextIndex) }
             }
-        }
-
-        MenuSeparator {}
-
-        MenuItem {
-            text: qsTr("Move Up")
-            enabled: upNextContextMenu.contextIndex > 0
-            onTriggered: {
-                var idx = upNextContextMenu.contextIndex
-                if (idx > 0)
-                    player.reorderQueue(idx, idx - 1)
-            }
-        }
-
-        MenuItem {
-            text: qsTr("Move Down")
-            enabled: upNextContextMenu.contextIndex >= 0 && upNextContextMenu.contextIndex < (root.queueState.upNext || []).length - 1
-            onTriggered: {
-                var idx = upNextContextMenu.contextIndex
-                if (idx >= 0 && idx < (root.queueState.upNext || []).length - 1)
-                    player.reorderQueue(idx, idx + 1)
-            }
-        }
-
-        MenuSeparator {}
-
-        MenuItem {
-            text: qsTr("Remove from Queue")
-            enabled: upNextContextMenu.contextIndex >= 0
-            onTriggered: player.removeFromQueue(upNextContextMenu.contextIndex)
-        }
+        ]
     }
 
-    Menu {
+    ActionMenu {
         id: upcomingContextMenu
-        popupType: Popup.Native
+        theme: root.theme
         property int contextIndex: -1
         property var contextTrack: null
-
-        // Keep the context values after closing: native (macOS) menus emit `closed`
-        // before `triggered`, so resetting them here would make the action see stale -1/null.
-
-        MenuItem {
-            text: qsTr("Play Next")
-            enabled: upcomingContextMenu.contextTrack !== null
-            onTriggered: {
-                if (upcomingContextMenu.contextTrack)
-                    player.playNext(upcomingContextMenu.contextTrack.id)
+        headerTitle: contextTrack ? (contextTrack.title || "") : ""
+        headerSubtitle: contextTrack ? (contextTrack.artist || "") : ""
+        headerArtworkUrl: contextTrack ? (contextTrack.artworkUrl || "") : ""
+        items: [
+            {
+                text: qsTr("Play Next"),
+                enabled: upcomingContextMenu.contextTrack !== null,
+                triggered: function() {
+                    if (upcomingContextMenu.contextTrack)
+                        player.playNext(upcomingContextMenu.contextTrack.id)
+                }
+            },
+            {
+                text: qsTr("Add to Up Next Queue"),
+                enabled: upcomingContextMenu.contextTrack !== null,
+                triggered: function() {
+                    if (upcomingContextMenu.contextTrack)
+                        player.addToQueue(upcomingContextMenu.contextTrack.id)
+                }
+            },
+            {
+                text: qsTr("Add to Playlist..."),
+                enabled: upcomingContextMenu.contextTrack !== null,
+                triggered: function() {
+                    if (upcomingContextMenu.contextTrack)
+                        root.addToPlaylistRequested(upcomingContextMenu.contextTrack.id, upcomingContextMenu.contextTrack.title)
+                }
             }
-        }
-
-        MenuItem {
-            text: qsTr("Add to Up Next Queue")
-            enabled: upcomingContextMenu.contextTrack !== null
-            onTriggered: {
-                if (upcomingContextMenu.contextTrack)
-                    player.addToQueue(upcomingContextMenu.contextTrack.id)
-            }
-        }
-
-        MenuItem {
-            text: qsTr("Add to Playlist...")
-            enabled: upcomingContextMenu.contextTrack !== null
-            onTriggered: {
-                if (upcomingContextMenu.contextTrack)
-                    root.addToPlaylistRequested(upcomingContextMenu.contextTrack.id, upcomingContextMenu.contextTrack.title)
-            }
-        }
+        ]
     }
 
     // Same frosted glass as the left sidebar so the ambient backdrop shows through
@@ -269,8 +264,10 @@ Rectangle {
             Layout.fillHeight: true
             clip: true
             spacing: 4
+            cacheBuffer: 960
             model: root.rows
-            boundsBehavior: Flickable.StopAtBounds
+            boundsBehavior: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? Flickable.DragAndOvershootBounds : Flickable.StopAtBounds
+            rebound: Transition { NumberAnimation { properties: "x,y"; duration: 420; easing.type: Easing.OutQuint } }
             Component.onCompleted: ScrollPhysics.installOverscrollFilter(queueList)
             ScrollBar.vertical: OverlayScrollBar {
                 policy: queueList.contentHeight + queueList.topMargin + queueList.bottomMargin > queueList.height + 0.5
@@ -415,6 +412,7 @@ Rectangle {
                     enabled: !qRow.isDivider
                     hoverEnabled: true
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    pressAndHoldInterval: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? 400 : 800
                     cursorShape: qRow.isDragging ? Qt.ClosedHandCursor
                                : qRow.isUpNext ? Qt.PointingHandCursor
                                : Qt.OpenHandCursor
@@ -427,7 +425,8 @@ Rectangle {
                         pressY = mouse.y
                         dragged = false
                         // Mouse drags move the row; touch drags keep scrolling the list.
-                        canDrag = mouse.button === Qt.LeftButton && !queueReorder.active
+                        canDrag = Qt.platform.os !== "ios" && Qt.platform.os !== "android"
+                            && mouse.button === Qt.LeftButton && !queueReorder.active
                             && (mouse.source === undefined || mouse.source === Qt.MouseEventNotSynthesized)
                         preventStealing = canDrag
                     }
@@ -453,8 +452,10 @@ Rectangle {
                             player.playQueueIndex(qRow.modelData.index)
                     }
                     onPressAndHold: function(mouse) {
-                        if (!dragged)
+                        if (!dragged) {
+                            player.triggerHapticIos()
                             qRow.openMenu(qMouse, mouse.x, mouse.y)
+                        }
                     }
                 }
 

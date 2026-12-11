@@ -22,6 +22,51 @@ use uuid::Uuid;
 use crate::platform::create_platform_media_backend;
 
 static INITIAL_FILE_ARG: OnceLock<String> = OnceLock::new();
+static PENDING_IOS_PICKS: OnceLock<Mutex<Vec<(String, bool)>>> = OnceLock::new();
+
+#[cfg(target_os = "ios")]
+type IosDocumentPickedCallback =
+    extern "C" fn(path: *const std::ffi::c_char, is_folder: i32, user_data: *mut std::ffi::c_void);
+
+#[cfg(target_os = "ios")]
+extern "C" {
+    fn ios_present_folder_picker(
+        callback: IosDocumentPickedCallback,
+        user_data: *mut std::ffi::c_void,
+    );
+    fn ios_present_audio_file_picker(
+        callback: IosDocumentPickedCallback,
+        user_data: *mut std::ffi::c_void,
+    );
+    fn ios_trigger_haptic_impact();
+}
+
+#[cfg(target_os = "ios")]
+extern "C" fn on_ios_document_picked(
+    path: *const std::ffi::c_char,
+    is_folder: i32,
+    _user_data: *mut std::ffi::c_void,
+) {
+    if path.is_null() {
+        return;
+    }
+    if let Ok(path_str) = unsafe { std::ffi::CStr::from_ptr(path) }.to_str() {
+        let queue = PENDING_IOS_PICKS.get_or_init(|| Mutex::new(Vec::new()));
+        if let Ok(mut guard) = queue.lock() {
+            guard.push((path_str.to_string(), is_folder != 0));
+        }
+    }
+}
+
+fn drain_pending_ios_picks() -> Vec<(String, bool)> {
+    let Some(queue) = PENDING_IOS_PICKS.get() else {
+        return Vec::new();
+    };
+    match queue.lock() {
+        Ok(mut guard) if !guard.is_empty() => std::mem::take(&mut *guard),
+        _ => Vec::new(),
+    }
+}
 
 const SEARCH_MAX_SONGS_PAYLOAD: usize = 250;
 const QUEUE_UPCOMING_PREVIEW_LIMIT: usize = 30;
@@ -315,6 +360,18 @@ mod ffi {
         fn add_music_folder(self: Pin<&mut PlayerController>, path_or_url: &QString) -> bool;
 
         #[qinvokable]
+        #[cxx_name = "pickMusicFolderIos"]
+        fn pick_music_folder_ios(self: &PlayerController);
+
+        #[qinvokable]
+        #[cxx_name = "pickAudioFileIos"]
+        fn pick_audio_file_ios(self: &PlayerController);
+
+        #[qinvokable]
+        #[cxx_name = "triggerHapticIos"]
+        fn trigger_haptic_ios(self: &PlayerController);
+
+        #[qinvokable]
         #[cxx_name = "removeMusicFolder"]
         fn remove_music_folder(self: Pin<&mut PlayerController>, path: &QString);
 
@@ -558,6 +615,7 @@ struct PendingWaveform {
 /// High-resolution cover art finished off-thread for the track that requested it.
 struct PendingArtwork {
     generation: u64,
+    path: PathBuf,
     url: String,
 }
 
@@ -1151,6 +1209,15 @@ impl ffi::PlayerController {
     }
 
     fn sync_state(mut self: Pin<&mut Self>) {
+        for (picked_path, is_folder) in drain_pending_ios_picks() {
+            let q = QString::from(picked_path.as_str());
+            if is_folder {
+                self.as_mut().add_music_folder(&q);
+            } else {
+                self.as_mut().open_file(&q);
+            }
+        }
+
         let mut should_auto_advance = false;
 
         if let Some(snapshot) = self.engine.as_ref().map(|e| e.snapshot()) {
@@ -1215,6 +1282,8 @@ impl ffi::PlayerController {
         }
 
         // Swap in the high-resolution cover once it is ready, if that track is still playing.
+        // Also update `current_artwork_path` so the OS Lock Screen / Now Playing widget
+        // upgrades from the 256px thumbnail to the full-resolution cover.
         let ready_artwork = self
             .pending_artwork
             .lock()
@@ -1222,6 +1291,7 @@ impl ffi::PlayerController {
             .and_then(|mut slot| slot.take());
         if let Some(done) = ready_artwork {
             if done.generation == self.artwork_generation {
+                self.as_mut().rust_mut().current_artwork_path = Some(done.path);
                 self.as_mut()
                     .set_current_artwork_url(QString::from(done.url.as_str()));
             }
@@ -1327,6 +1397,27 @@ impl ffi::PlayerController {
                 self.as_mut().set_error_message(QString::from(msg.as_str()));
                 false
             }
+        }
+    }
+
+    fn pick_music_folder_ios(&self) {
+        #[cfg(target_os = "ios")]
+        unsafe {
+            ios_present_folder_picker(on_ios_document_picked, std::ptr::null_mut());
+        }
+    }
+
+    fn pick_audio_file_ios(&self) {
+        #[cfg(target_os = "ios")]
+        unsafe {
+            ios_present_audio_file_picker(on_ios_document_picked, std::ptr::null_mut());
+        }
+    }
+
+    fn trigger_haptic_ios(&self) {
+        #[cfg(target_os = "ios")]
+        unsafe {
+            ios_trigger_haptic_impact();
         }
     }
 
@@ -2434,15 +2525,15 @@ impl ffi::PlayerController {
             });
     }
 
-    /// Library thumbnails are only 256 px, far too small for the full-screen player on a
-    /// high-DPI screen. The playing track gets a high-resolution copy cached next to them:
-    /// returns its URL when it already exists, otherwise generates it off-thread and the
-    /// UI tick swaps it in once it is ready.
+    /// Library thumbnails are only 256 px, far too small for the full-screen player or the
+    /// iOS Lock Screen on a high-DPI screen. The playing track gets a high-resolution copy
+    /// cached next to them: returns its path when it already exists, otherwise generates it
+    /// off-thread and the UI tick swaps it in for both QML and OS media controls once ready.
     fn request_large_artwork(
         mut self: Pin<&mut Self>,
         track_path: &Path,
         thumbnail: Option<&Path>,
-    ) -> Option<String> {
+    ) -> Option<PathBuf> {
         let next_gen = self.artwork_generation.wrapping_add(1);
         self.as_mut().rust_mut().artwork_generation = next_gen;
         if let Ok(mut slot) = self.pending_artwork.lock() {
@@ -2453,7 +2544,7 @@ impl ffi::PlayerController {
         let hash = thumbnail.file_stem()?.to_str()?;
         let cache = ArtworkCache::new(thumbnail.parent()?.to_path_buf()).ok()?;
         if let Some(large) = cache.resolve_large(hash) {
-            return Some(path_to_file_url(&large));
+            return Some(large);
         }
 
         let slot = Arc::clone(&self.pending_artwork);
@@ -2466,9 +2557,11 @@ impl ffi::PlayerController {
                     .and_then(|meta| meta.artwork)
                     .and_then(|art| cache.store_large(&art.data).ok());
                 if let (Some(done), Ok(mut guard)) = (large, slot.lock()) {
+                    let url = path_to_file_url(&done.path);
                     *guard = Some(PendingArtwork {
                         generation: next_gen,
-                        url: path_to_file_url(&done.path),
+                        path: done.path,
+                        url,
                     });
                 }
             });
@@ -2588,10 +2681,13 @@ impl ffi::PlayerController {
                     .and_then(|svc| svc.artwork_for_file(path));
                 // Shows the high-resolution cover right away when it is cached, else the
                 // thumbnail until the large copy has been generated.
-                let artwork_url = self
+                let effective_artwork_path = self
                     .as_mut()
                     .request_large_artwork(path, artwork_path.as_deref())
-                    .or_else(|| artwork_path.as_deref().map(path_to_file_url))
+                    .or_else(|| artwork_path.clone());
+                let artwork_url = effective_artwork_path
+                    .as_deref()
+                    .map(path_to_file_url)
                     .unwrap_or_default();
                 // Cached thumbnails are at most 256px, so this is cheap enough to do inline.
                 let accents = artwork_path.as_deref().and_then(extract_artwork_accents);
@@ -2601,7 +2697,7 @@ impl ffi::PlayerController {
                 self.as_mut().set_artwork_accent(QString::from(accent.as_str()));
                 self.as_mut()
                     .set_artwork_accent_alt(QString::from(accent_alt.as_str()));
-                self.as_mut().rust_mut().current_artwork_path = artwork_path;
+                self.as_mut().rust_mut().current_artwork_path = effective_artwork_path;
                 let id_str = track_id.map(|u| u.to_string()).unwrap_or_default();
                 self.as_mut()
                     .set_current_track_id(QString::from(id_str.as_str()));

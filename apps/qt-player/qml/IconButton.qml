@@ -136,11 +136,15 @@ Item {
         onClicked: root.clicked()
     }
 
-    PillToolTip {
-        theme: root.theme
-        hovered: root.hovered
-        pressed: root.pressed
-        text: root.tooltip
-        shortcut: root.tooltipShortcut
+    Loader {
+        active: root.tooltip.length > 0 && Qt.platform.os !== "ios" && Qt.platform.os !== "android"
+        sourceComponent: PillToolTip {
+            target: root
+            theme: root.theme
+            hovered: root.hovered
+            pressed: root.pressed
+            text: root.tooltip
+            shortcut: root.tooltipShortcut
+        }
     }
 }

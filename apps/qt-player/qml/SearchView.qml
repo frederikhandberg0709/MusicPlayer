@@ -89,69 +89,63 @@ Item {
         }
     }
 
-    Menu {
+    ActionMenu {
         id: songContextMenu
-        popupType: Popup.Native
+        theme: root.theme
         property int contextIndex: -1
         property var contextTrack: null
-
-        // Keep the context values after closing: native (macOS) menus emit `closed`
-        // before `triggered`, so resetting them here would make the action see stale -1/null.
-
-        MenuItem {
-            text: qsTr("Play")
-            enabled: songContextMenu.contextIndex >= 0
-            onTriggered: root.playSearchSongAt(songContextMenu.contextIndex)
-        }
-
-        MenuSeparator {}
-
-        MenuItem {
-            text: qsTr("Play Next")
-            enabled: songContextMenu.contextTrack !== null
-            onTriggered: {
-                if (songContextMenu.contextTrack)
-                    player.playNext(songContextMenu.contextTrack.id)
+        headerTitle: contextTrack ? (contextTrack.title || "") : ""
+        headerSubtitle: contextTrack ? (contextTrack.artist || "") : ""
+        headerArtworkUrl: contextTrack ? (contextTrack.artworkUrl || "") : ""
+        items: [
+            {
+                text: qsTr("Play"),
+                enabled: songContextMenu.contextIndex >= 0,
+                triggered: function() { root.playSearchSongAt(songContextMenu.contextIndex) }
+            },
+            { separator: true },
+            {
+                text: qsTr("Play Next"),
+                enabled: songContextMenu.contextTrack !== null,
+                triggered: function() {
+                    if (songContextMenu.contextTrack)
+                        player.playNext(songContextMenu.contextTrack.id)
+                }
+            },
+            {
+                text: qsTr("Add to Up Next Queue"),
+                enabled: songContextMenu.contextTrack !== null,
+                triggered: function() {
+                    if (songContextMenu.contextTrack)
+                        player.addToQueue(songContextMenu.contextTrack.id)
+                }
+            },
+            {
+                text: qsTr("Add to Playlist..."),
+                enabled: songContextMenu.contextTrack !== null,
+                triggered: function() {
+                    if (songContextMenu.contextTrack)
+                        root.requestAddTrackToPlaylist(songContextMenu.contextTrack.id, songContextMenu.contextTrack.title)
+                }
+            },
+            { separator: true },
+            {
+                text: qsTr("Go to Artist"),
+                enabled: songContextMenu.contextTrack !== null && !!(songContextMenu.contextTrack.artist && songContextMenu.contextTrack.artist.length > 0),
+                triggered: function() {
+                    if (songContextMenu.contextTrack && songContextMenu.contextTrack.artist)
+                        root.openArtist(songContextMenu.contextTrack.artist)
+                }
+            },
+            {
+                text: qsTr("Go to Album"),
+                enabled: songContextMenu.contextTrack !== null && !!(songContextMenu.contextTrack.album && songContextMenu.contextTrack.album.length > 0),
+                triggered: function() {
+                    if (songContextMenu.contextTrack && songContextMenu.contextTrack.album)
+                        root.openAlbum(songContextMenu.contextTrack.album)
+                }
             }
-        }
-
-        MenuItem {
-            text: qsTr("Add to Up Next Queue")
-            enabled: songContextMenu.contextTrack !== null
-            onTriggered: {
-                if (songContextMenu.contextTrack)
-                    player.addToQueue(songContextMenu.contextTrack.id)
-            }
-        }
-
-        MenuItem {
-            text: qsTr("Add to Playlist...")
-            enabled: songContextMenu.contextTrack !== null
-            onTriggered: {
-                if (songContextMenu.contextTrack)
-                    root.requestAddTrackToPlaylist(songContextMenu.contextTrack.id, songContextMenu.contextTrack.title)
-            }
-        }
-
-        MenuSeparator {}
-
-        MenuItem {
-            text: qsTr("Go to Artist")
-            enabled: songContextMenu.contextTrack !== null && !!(songContextMenu.contextTrack.artist && songContextMenu.contextTrack.artist.length > 0)
-            onTriggered: {
-                if (songContextMenu.contextTrack && songContextMenu.contextTrack.artist)
-                    root.openArtist(songContextMenu.contextTrack.artist)
-            }
-        }
-
-        MenuItem {
-            text: qsTr("Go to Album")
-            enabled: songContextMenu.contextTrack !== null && !!(songContextMenu.contextTrack.album && songContextMenu.contextTrack.album.length > 0)
-            onTriggered: {
-                if (songContextMenu.contextTrack && songContextMenu.contextTrack.album)
-                    root.openAlbum(songContextMenu.contextTrack.album)
-            }
-        }
+        ]
     }
 
     Component.onCompleted: refreshSearch()
@@ -266,7 +260,8 @@ Item {
             clip: true
             contentWidth: width
             contentHeight: resultsCol.implicitHeight + 16
-            boundsBehavior: Flickable.StopAtBounds
+            boundsBehavior: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? Flickable.DragAndOvershootBounds : Flickable.StopAtBounds
+            rebound: Transition { NumberAnimation { properties: "x,y"; duration: 420; easing.type: Easing.OutQuint } }
             Component.onCompleted: ScrollPhysics.installOverscrollFilter(resultsFlick)
             ScrollBar.vertical: OverlayScrollBar {
                 policy: resultsFlick.contentHeight + resultsFlick.topMargin + resultsFlick.bottomMargin > resultsFlick.height + 0.5
@@ -554,7 +549,7 @@ Item {
                             radius: 8
                             readonly property bool isCurrent: player.currentFilePath === modelData.absolutePath
                             readonly property bool isContextTarget: songContextMenu.opened && songContextMenu.contextIndex === index
-                            color: isCurrent ? root.theme.navSelected : ((sMouse.containsMouse || isContextTarget) ? root.theme.bgHover : "transparent")
+                            color: isCurrent ? root.theme.navSelected : ((sMouse.containsMouse || sMouse.pressed || isContextTarget) ? root.theme.bgHover : "transparent")
                             border.color: (isCurrent || isContextTarget) ? root.theme.borderAccent : "transparent"
                             border.width: 1
 
@@ -566,6 +561,7 @@ Item {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                pressAndHoldInterval: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? 400 : 800
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: function(mouse) {
                                     if (mouse.button === Qt.RightButton) {
@@ -575,6 +571,7 @@ Item {
                                     }
                                 }
                                 onPressAndHold: function(mouse) {
+                                    player.triggerHapticIos()
                                     root.openSongContextMenu(searchSongRow.index, modelData, sMouse, mouse.x, mouse.y)
                                 }
                             }

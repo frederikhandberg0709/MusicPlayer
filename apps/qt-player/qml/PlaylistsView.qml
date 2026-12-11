@@ -216,146 +216,135 @@ Item {
         trackContextMenu.popup(sourceItem, x, y)
     }
 
-    Menu {
+    ActionMenu {
         id: playlistContextMenu
-        popupType: Popup.Native
+        theme: root.theme
         property var contextPlaylist: null
-
-        // Keep the context values after closing: native (macOS) menus emit `closed`
-        // before `triggered`, so resetting them here would make the action see stale -1/null.
-
-        MenuItem {
-            text: qsTr("Play")
-            enabled: playlistContextMenu.contextPlaylist !== null && playlistContextMenu.contextPlaylist.trackCount > 0
-            onTriggered: {
-                if (playlistContextMenu.contextPlaylist)
-                    player.playPlaylist(playlistContextMenu.contextPlaylist.id, 0, false)
-            }
-        }
-
-        MenuItem {
-            text: qsTr("Shuffle Play")
-            enabled: playlistContextMenu.contextPlaylist !== null && playlistContextMenu.contextPlaylist.trackCount > 0
-            onTriggered: {
-                if (playlistContextMenu.contextPlaylist)
-                    player.playPlaylist(playlistContextMenu.contextPlaylist.id, -1, true)
-            }
-        }
-
-        MenuSeparator {}
-
-        MenuItem {
-            text: qsTr("Rename...")
-            enabled: playlistContextMenu.contextPlaylist !== null
-            onTriggered: {
-                if (playlistContextMenu.contextPlaylist) {
-                    root.selectPlaylist(playlistContextMenu.contextPlaylist.id)
-                    root.openRenameSheet()
+        headerTitle: contextPlaylist ? (contextPlaylist.name || "") : ""
+        headerSubtitle: contextPlaylist ? qsTr("%1 songs").arg(contextPlaylist.trackCount || 0) : ""
+        items: [
+            {
+                text: qsTr("Play"),
+                enabled: playlistContextMenu.contextPlaylist !== null && playlistContextMenu.contextPlaylist.trackCount > 0,
+                triggered: function() {
+                    if (playlistContextMenu.contextPlaylist)
+                        player.playPlaylist(playlistContextMenu.contextPlaylist.id, 0, false)
+                }
+            },
+            {
+                text: qsTr("Shuffle Play"),
+                enabled: playlistContextMenu.contextPlaylist !== null && playlistContextMenu.contextPlaylist.trackCount > 0,
+                triggered: function() {
+                    if (playlistContextMenu.contextPlaylist)
+                        player.playPlaylist(playlistContextMenu.contextPlaylist.id, -1, true)
+                }
+            },
+            { separator: true },
+            {
+                text: qsTr("Rename..."),
+                enabled: playlistContextMenu.contextPlaylist !== null,
+                triggered: function() {
+                    if (playlistContextMenu.contextPlaylist) {
+                        root.selectPlaylist(playlistContextMenu.contextPlaylist.id)
+                        root.openRenameSheet()
+                    }
+                }
+            },
+            {
+                text: qsTr("Export M3U8..."),
+                enabled: playlistContextMenu.contextPlaylist !== null,
+                triggered: function() {
+                    if (playlistContextMenu.contextPlaylist) {
+                        root.requestExportM3u(playlistContextMenu.contextPlaylist.id, playlistContextMenu.contextPlaylist.name)
+                    }
+                }
+            },
+            { separator: true },
+            {
+                text: qsTr("Delete..."),
+                enabled: playlistContextMenu.contextPlaylist !== null,
+                destructive: true,
+                triggered: function() {
+                    if (playlistContextMenu.contextPlaylist) {
+                        root.selectPlaylist(playlistContextMenu.contextPlaylist.id)
+                        deleteDialog.open()
+                    }
                 }
             }
-        }
-
-        MenuItem {
-            text: qsTr("Export M3U8...")
-            enabled: playlistContextMenu.contextPlaylist !== null
-            onTriggered: {
-                if (playlistContextMenu.contextPlaylist) {
-                    root.requestExportM3u(playlistContextMenu.contextPlaylist.id, playlistContextMenu.contextPlaylist.name)
-                }
-            }
-        }
-
-        MenuSeparator {}
-
-        MenuItem {
-            text: qsTr("Delete...")
-            enabled: playlistContextMenu.contextPlaylist !== null
-            onTriggered: {
-                if (playlistContextMenu.contextPlaylist) {
-                    root.selectPlaylist(playlistContextMenu.contextPlaylist.id)
-                    deleteDialog.open()
-                }
-            }
-        }
+        ]
     }
 
-    Menu {
+    ActionMenu {
         id: trackContextMenu
-        popupType: Popup.Native
+        theme: root.theme
         property int contextIndex: -1
         property var contextTrack: null
-
-        // Keep the context values after closing: native (macOS) menus emit `closed`
-        // before `triggered`, so resetting them here would make the action see stale -1/null.
-
-        MenuItem {
-            text: qsTr("Play")
-            enabled: trackContextMenu.contextTrack !== null && !trackContextMenu.contextTrack.missing
-            onTriggered: {
-                if (trackContextMenu.contextIndex >= 0)
-                    player.playPlaylist(root.selectedPlaylistId, trackContextMenu.contextIndex, false)
-            }
-        }
-
-        MenuSeparator {}
-
-        MenuItem {
-            text: qsTr("Play Next")
-            enabled: trackContextMenu.contextTrack !== null && !trackContextMenu.contextTrack.missing
-            onTriggered: {
-                if (trackContextMenu.contextTrack)
-                    player.playNext(trackContextMenu.contextTrack.id)
-            }
-        }
-
-        MenuItem {
-            text: qsTr("Add to Up Next Queue")
-            enabled: trackContextMenu.contextTrack !== null && !trackContextMenu.contextTrack.missing
-            onTriggered: {
-                if (trackContextMenu.contextTrack)
-                    player.addToQueue(trackContextMenu.contextTrack.id)
-            }
-        }
-
-        MenuSeparator {}
-
-        MenuItem {
-            text: qsTr("Move Up")
-            enabled: trackContextMenu.contextIndex > 0
-            onTriggered: {
-                var idx = trackContextMenu.contextIndex
-                if (idx > 0) {
-                    player.reorderPlaylistTrack(root.selectedPlaylistId, idx, idx - 1)
-                    root.refreshSelectedTracks()
+        headerTitle: contextTrack ? (contextTrack.title || "") : ""
+        headerSubtitle: contextTrack ? (contextTrack.artist || "") : ""
+        headerArtworkUrl: contextTrack ? (contextTrack.artworkUrl || "") : ""
+        items: [
+            {
+                text: qsTr("Play"),
+                enabled: trackContextMenu.contextTrack !== null && !trackContextMenu.contextTrack.missing,
+                triggered: function() {
+                    if (trackContextMenu.contextIndex >= 0)
+                        player.playPlaylist(root.selectedPlaylistId, trackContextMenu.contextIndex, false)
+                }
+            },
+            { separator: true },
+            {
+                text: qsTr("Play Next"),
+                enabled: trackContextMenu.contextTrack !== null && !trackContextMenu.contextTrack.missing,
+                triggered: function() {
+                    if (trackContextMenu.contextTrack)
+                        player.playNext(trackContextMenu.contextTrack.id)
+                }
+            },
+            {
+                text: qsTr("Add to Up Next Queue"),
+                enabled: trackContextMenu.contextTrack !== null && !trackContextMenu.contextTrack.missing,
+                triggered: function() {
+                    if (trackContextMenu.contextTrack)
+                        player.addToQueue(trackContextMenu.contextTrack.id)
+                }
+            },
+            { separator: true },
+            {
+                text: qsTr("Move Up"),
+                enabled: trackContextMenu.contextIndex > 0,
+                triggered: function() {
+                    var idx = trackContextMenu.contextIndex
+                    if (idx > 0) {
+                        player.reorderPlaylistTrack(root.selectedPlaylistId, idx, idx - 1)
+                        root.refreshSelectedTracks()
+                    }
+                }
+            },
+            {
+                text: qsTr("Move Down"),
+                enabled: trackContextMenu.contextIndex >= 0 && trackContextMenu.contextIndex < root.selectedPlaylistTracks.length - 1,
+                triggered: function() {
+                    var idx = trackContextMenu.contextIndex
+                    if (idx >= 0 && idx < root.selectedPlaylistTracks.length - 1) {
+                        player.reorderPlaylistTrack(root.selectedPlaylistId, idx, idx + 1)
+                        root.refreshSelectedTracks()
+                    }
+                }
+            },
+            { separator: true },
+            {
+                text: qsTr("Remove from Playlist"),
+                enabled: trackContextMenu.contextIndex >= 0,
+                destructive: true,
+                triggered: function() {
+                    if (trackContextMenu.contextIndex >= 0) {
+                        player.removeTrackFromPlaylist(root.selectedPlaylistId, trackContextMenu.contextIndex)
+                        root.refreshSelectedTracks()
+                        root.requestRefreshPlaylists()
+                    }
                 }
             }
-        }
-
-        MenuItem {
-            text: qsTr("Move Down")
-            enabled: trackContextMenu.contextIndex >= 0 && trackContextMenu.contextIndex < root.selectedPlaylistTracks.length - 1
-            onTriggered: {
-                var idx = trackContextMenu.contextIndex
-                if (idx >= 0 && idx < root.selectedPlaylistTracks.length - 1) {
-                    player.reorderPlaylistTrack(root.selectedPlaylistId, idx, idx + 1)
-                    root.refreshSelectedTracks()
-                }
-            }
-        }
-
-        MenuSeparator {}
-
-        MenuItem {
-            text: qsTr("Remove from Playlist")
-            enabled: trackContextMenu.contextIndex >= 0
-            onTriggered: {
-                if (trackContextMenu.contextIndex >= 0) {
-                    player.removeTrackFromPlaylist(root.selectedPlaylistId, trackContextMenu.contextIndex)
-                    root.refreshSelectedTracks()
-                    root.requestRefreshPlaylists()
-                }
-            }
-        }
+        ]
     }
 
     // Create / rename playlist sheet
@@ -407,7 +396,7 @@ Item {
         }
 
         Label {
-            width: parent.width
+            width: Math.max(200, deleteDialog.width - 48)
             text: {
                 var pl = root.selectedPlaylistObj()
                 return qsTr("Delete \"%1\"? Your audio files on disk will not be touched.")
@@ -436,30 +425,30 @@ Item {
         }
     }
 
-    Menu {
+    ActionMenu {
         id: playlistActionsMenu
-        popupType: Popup.Native
-
-        MenuItem {
-            text: qsTr("Rename...")
-            onTriggered: root.openRenameSheet()
-        }
-
-        MenuItem {
-            text: qsTr("Export M3U8...")
-            onTriggered: {
-                var pl = root.selectedPlaylistObj()
-                if (pl)
-                    root.requestExportM3u(pl.id, pl.name)
+        theme: root.theme
+        headerTitle: root.activePlaylist ? (root.activePlaylist.name || "") : ""
+        items: [
+            {
+                text: qsTr("Rename..."),
+                triggered: function() { root.openRenameSheet() }
+            },
+            {
+                text: qsTr("Export M3U8..."),
+                triggered: function() {
+                    var pl = root.selectedPlaylistObj()
+                    if (pl)
+                        root.requestExportM3u(pl.id, pl.name)
+                }
+            },
+            { separator: true },
+            {
+                text: qsTr("Delete..."),
+                destructive: true,
+                triggered: function() { deleteDialog.open() }
             }
-        }
-
-        MenuSeparator {}
-
-        MenuItem {
-            text: qsTr("Delete...")
-            onTriggered: deleteDialog.open()
-        }
+        ]
     }
 
     // Desktop: list and playlist side by side. Compact: two screens, the
@@ -560,8 +549,10 @@ Item {
                     Layout.fillHeight: true
                     clip: true
                     spacing: root.stacked ? 6 : 4
+                    cacheBuffer: 960
                     model: root.playlistsModel
-                    boundsBehavior: Flickable.StopAtBounds
+                    boundsBehavior: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? Flickable.DragAndOvershootBounds : Flickable.StopAtBounds
+                    rebound: Transition { NumberAnimation { properties: "x,y"; duration: 420; easing.type: Easing.OutQuint } }
                     Component.onCompleted: ScrollPhysics.installOverscrollFilter(playlistsList)
                     ScrollBar.vertical: OverlayScrollBar {
                         policy: playlistsList.contentHeight + playlistsList.topMargin + playlistsList.bottomMargin > playlistsList.height + 0.5
@@ -594,6 +585,7 @@ Item {
                             anchors.fill: parent
                             hoverEnabled: true
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            pressAndHoldInterval: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? 400 : 800
                             cursorShape: Qt.PointingHandCursor
                             onClicked: function(mouse) {
                                 if (mouse.button === Qt.RightButton) {
@@ -603,6 +595,7 @@ Item {
                                 }
                             }
                             onPressAndHold: function(mouse) {
+                                player.triggerHapticIos()
                                 root.openPlaylistContextMenu(plRow.modelData, plMouse, mouse.x, mouse.y)
                             }
                         }
@@ -857,8 +850,10 @@ Item {
                     Layout.fillHeight: true
                     clip: true
                     spacing: 4
+                    cacheBuffer: 960
                     model: root.selectedPlaylistTracks
-                    boundsBehavior: Flickable.StopAtBounds
+                    boundsBehavior: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? Flickable.DragAndOvershootBounds : Flickable.StopAtBounds
+                    rebound: Transition { NumberAnimation { properties: "x,y"; duration: 420; easing.type: Easing.OutQuint } }
                     Component.onCompleted: ScrollPhysics.installOverscrollFilter(playlistTracksList)
                     ScrollBar.vertical: OverlayScrollBar {
                         policy: playlistTracksList.contentHeight + playlistTracksList.topMargin + playlistTracksList.bottomMargin > playlistTracksList.height + 0.5
@@ -894,6 +889,7 @@ Item {
                             anchors.fill: parent
                             hoverEnabled: true
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
+                            pressAndHoldInterval: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? 400 : 800
                             cursorShape: rowContainer.isDragging ? Qt.ClosedHandCursor : (rowContainer.modelData.missing ? Qt.ArrowCursor : Qt.PointingHandCursor)
 
                             property real pressY: 0
@@ -904,7 +900,8 @@ Item {
                                 pressY = mouse.y
                                 dragged = false
                                 // Mouse drags reorder the row; touch drags keep scrolling the list.
-                                canDrag = mouse.button === Qt.LeftButton && !trackReorder.active
+                                canDrag = Qt.platform.os !== "ios" && Qt.platform.os !== "android"
+                                    && mouse.button === Qt.LeftButton && !trackReorder.active
                                     && (mouse.source === undefined || mouse.source === Qt.MouseEventNotSynthesized)
                                 preventStealing = canDrag
                             }
@@ -933,6 +930,7 @@ Item {
                             onPressAndHold: function(mouse) {
                                 if (dragged)
                                     return
+                                player.triggerHapticIos()
                                 root.openTrackContextMenu(rowContainer.index, rowContainer.modelData, rowMouse, mouse.x, mouse.y)
                             }
                         }

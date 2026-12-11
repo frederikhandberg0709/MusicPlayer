@@ -5,9 +5,12 @@
 #include <QMetaObject>
 #include <QPointer>
 #include <QQuickItem>
+#include <QQuickWindow>
+#include <QTimer>
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <functional>
 
 namespace {
@@ -621,6 +624,508 @@ private:
     double reboundX0_ = 0.0;
     double reboundV0_ = 0.0;
 };
+#if defined(Q_OS_IOS) || defined(Q_OS_ANDROID)
+// Provides authentic iOS UIScrollView kinetic momentum (exponential deceleration
+// d = 0.998/ms) and critically-damped rubber-band bounce on touch Flickables
+// (ListView, GridView, Flickable) when Qt Quick's built-in touch flick fails to
+// preserve release velocity on mobile.
+class IosTouchMomentumFilter final : public QObject {
+public:
+    // Apple UIScrollViewDecelerationRateNormal: 0.998 per millisecond -> lambda = -ln(0.998)*1000
+    static constexpr double kDecelLambda = 2.00200267;
+    static constexpr double kMinLaunchVelocity = 75.0;      // px/s
+    static constexpr double kMaxLaunchVelocity = 6500.0;    // px/s
+    static constexpr double kStopVelocity = 18.0;           // px/s
+    static constexpr double kStaleMoveMs = 80.0;            // user paused before lifting finger
+    static constexpr double kVelocityWindowMs = 85.0;       // trailing window for velocity fit
+    static constexpr double kMinSampleSpanMs = 10.0;        // avoid division by near-zero dt
+    static constexpr double kStackWindowMs = 380.0;         // consecutive flick momentum boost
+    static constexpr double kRubberBandCoefficient = 0.55;
+    static constexpr double kSpringOmega = 12.0;            // rad/s
+    static constexpr double kBoundEpsilon = 0.5;
+    static constexpr double kSettleEpsilonPx = 0.30;
+    static constexpr double kSettleEpsilonVel = 8.0;
+    static constexpr double kMaxReboundSeconds = 1.4;
+
+    explicit IosTouchMomentumFilter(QQuickItem *flickable)
+        : QObject(flickable)
+        , flickable_(flickable)
+        , anim_(this, [this](int elapsedMs) { stepAnimation(elapsedMs); })
+    {
+        clock_.start();
+
+        // Keep drag start instantaneous on touch.
+        flickable_->setProperty("pressDelay", 0);
+        flickable_->installEventFilter(this);
+
+        QObject::connect(flickable_, &QQuickItem::visibleChanged, this, [this]() {
+            if (!flickable_ || flickable_->isVisible())
+                return;
+            stopAnimation(false);
+            dragActive_ = false;
+            samples_.clear();
+        });
+
+        if (auto *contentItem = flickable_->property("contentItem").value<QQuickItem *>()) {
+            QObject::connect(contentItem, &QQuickItem::yChanged, this, [this]() {
+                onContentMoved();
+            });
+            QObject::connect(contentItem, &QQuickItem::xChanged, this, [this]() {
+                onContentMoved();
+            });
+        }
+    }
+
+    ~IosTouchMomentumFilter() override
+    {
+        detachWindowFilter();
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (!flickable_)
+            return false;
+
+        const QEvent::Type type = event->type();
+
+        // Window-level filter (attached only while actively dragging or gliding):
+        // 1. While gliding, tapping anywhere immediately stops momentum under the finger.
+        // 2. While dragging, catches TouchEnd / MouseButtonRelease even when QQuickFlickable
+        //    handled the gesture via childMouseEventFilter() on a delegate MouseArea.
+        if (watched == windowFilterTarget_) {
+            if (type == QEvent::TouchBegin || type == QEvent::MouseButtonPress) {
+                stopAnimation(true);
+            } else if ((type == QEvent::TouchEnd || type == QEvent::MouseButtonRelease)
+                       && (dragActive_ || isDragging())) {
+                finishDragAndScheduleMomentum();
+            } else if (type == QEvent::TouchCancel && dragActive_) {
+                dragActive_ = false;
+                samples_.clear();
+                stopAnimation(false);
+            }
+            return false;
+        }
+
+        if (watched != flickable_)
+            return false;
+
+        switch (type) {
+        case QEvent::TouchBegin:
+        case QEvent::MouseButtonPress:
+            stopAnimation(true);
+            dragActive_ = false;
+            samples_.clear();
+            break;
+
+        case QEvent::TouchUpdate:
+        case QEvent::MouseMove:
+            if (isDragging()) {
+                recordDragSample();
+            }
+            break;
+
+        case QEvent::TouchEnd:
+        case QEvent::MouseButtonRelease:
+            if (dragActive_ || isDragging()) {
+                finishDragAndScheduleMomentum();
+            }
+            break;
+
+        case QEvent::TouchCancel:
+            dragActive_ = false;
+            samples_.clear();
+            stopAnimation(false);
+            break;
+
+        default:
+            break;
+        }
+
+        return false;
+    }
+
+private:
+    void finishDragAndScheduleMomentum()
+    {
+        recordDragSample();
+        double vx = 0.0;
+        double vy = 0.0;
+        computeReleaseVelocity(vx, vy);
+        dragActive_ = false;
+        samples_.clear();
+        if (phase_ == Phase::Idle)
+            detachWindowFilter();
+
+        if (std::abs(vx) >= kMinLaunchVelocity || std::abs(vy) >= kMinLaunchVelocity) {
+            const quint64 token = ++launchToken_;
+            QPointer<IosTouchMomentumFilter> guard(this);
+            QTimer::singleShot(0, this, [guard, token, vx, vy]() {
+                if (guard && guard->launchToken_ == token)
+                    guard->launchMomentum(vx, vy);
+            });
+        }
+    }
+    struct Sample {
+        qint64 timeNs;
+        double x;
+        double y;
+    };
+
+    enum class Phase {
+        Idle,
+        Gliding,
+        Rebounding,
+    };
+
+    bool isDragging() const
+    {
+        return flickable_ && flickable_->property("dragging").toBool();
+    }
+
+    double currentContentX() const
+    {
+        return flickable_ ? flickable_->property("contentX").toDouble() : 0.0;
+    }
+
+    double currentContentY() const
+    {
+        return flickable_ ? flickable_->property("contentY").toDouble() : 0.0;
+    }
+
+    double minContentX() const
+    {
+        if (!flickable_) return 0.0;
+        return flickable_->property("originX").toDouble()
+            - flickable_->property("leftMargin").toDouble();
+    }
+
+    double maxContentX() const
+    {
+        if (!flickable_) return 0.0;
+        const double originX = flickable_->property("originX").toDouble();
+        const double leftMargin = flickable_->property("leftMargin").toDouble();
+        const double rightMargin = flickable_->property("rightMargin").toDouble();
+        const double contentW = flickable_->property("contentWidth").toDouble();
+        const double viewW = flickable_->width();
+        return std::max(originX - leftMargin, originX + contentW + rightMargin - viewW);
+    }
+
+    double minContentY() const
+    {
+        if (!flickable_) return 0.0;
+        return flickable_->property("originY").toDouble()
+            - flickable_->property("topMargin").toDouble();
+    }
+
+    double maxContentY() const
+    {
+        if (!flickable_) return 0.0;
+        const double originY = flickable_->property("originY").toDouble();
+        const double topMargin = flickable_->property("topMargin").toDouble();
+        const double bottomMargin = flickable_->property("bottomMargin").toDouble();
+        const double contentH = flickable_->property("contentHeight").toDouble();
+        const double viewH = flickable_->height();
+        return std::max(originY - topMargin, originY + contentH + bottomMargin - viewH);
+    }
+
+    void attachWindowFilter()
+    {
+        if (!flickable_)
+            return;
+        QQuickWindow *win = flickable_->window();
+        if (win && windowFilterTarget_ != win) {
+            detachWindowFilter();
+            windowFilterTarget_ = win;
+            win->installEventFilter(this);
+        }
+    }
+
+    void detachWindowFilter()
+    {
+        if (windowFilterTarget_) {
+            windowFilterTarget_->removeEventFilter(this);
+            windowFilterTarget_ = nullptr;
+        }
+    }
+
+    void stopAnimation(bool recordForStacking)
+    {
+        ++launchToken_;
+        if (anim_.state() == QAbstractAnimation::Running) {
+            if (recordForStacking && phase_ == Phase::Gliding) {
+                prevStoppedVel_ = currentGlideVel_;
+                prevStoppedAxisVertical_ = verticalAxis_;
+                prevStoppedTimeNs_ = clock_.nsecsElapsed();
+            }
+            stopping_ = true;
+            anim_.stop();
+            stopping_ = false;
+        }
+        phase_ = Phase::Idle;
+        currentGlideVel_ = 0.0;
+        detachWindowFilter();
+    }
+
+    void onContentMoved()
+    {
+        if (updatingContent_ || !flickable_)
+            return;
+
+        if (isDragging()) {
+            if (phase_ != Phase::Idle)
+                stopAnimation(true);
+            recordDragSample();
+        } else if (phase_ != Phase::Idle) {
+            // Content moved externally (e.g. programmatic scroll or model reset).
+            const double cur = verticalAxis_ ? currentContentY() : currentContentX();
+            if (std::abs(cur - lastWrittenPos_) > 1.5) {
+                stopAnimation(false);
+            }
+        }
+    }
+
+    void recordDragSample()
+    {
+        const qint64 now = clock_.nsecsElapsed();
+        const double x = currentContentX();
+        const double y = currentContentY();
+
+        if (!dragActive_) {
+            dragActive_ = true;
+            samples_.clear();
+            attachWindowFilter();
+        }
+
+        if (!samples_.empty()
+            && std::abs(samples_.back().x - x) < 0.01
+            && std::abs(samples_.back().y - y) < 0.01) {
+            return;
+        }
+
+        samples_.push_back(Sample{now, x, y});
+        while (samples_.size() > 16)
+            samples_.pop_front();
+    }
+
+    void computeReleaseVelocity(double &outVx, double &outVy) const
+    {
+        outVx = 0.0;
+        outVy = 0.0;
+        if (samples_.size() < 2)
+            return;
+
+        const qint64 now = clock_.nsecsElapsed();
+        const Sample &latest = samples_.back();
+        const double idleMs = static_cast<double>(now - latest.timeNs) / 1e6;
+        if (idleMs > kStaleMoveMs)
+            return;
+
+        // Find the oldest sample inside the trailing velocity window that gives a clean dt.
+        const Sample *anchor = &samples_.front();
+        for (auto it = samples_.rbegin(); it != samples_.rend(); ++it) {
+            const double ageMs = static_cast<double>(latest.timeNs - it->timeNs) / 1e6;
+            if (ageMs >= kMinSampleSpanMs) {
+                anchor = &(*it);
+                if (ageMs >= kVelocityWindowMs)
+                    break;
+            }
+        }
+
+        const double dtSec = static_cast<double>(latest.timeNs - anchor->timeNs) / 1e9;
+        if (dtSec < 0.004)
+            return;
+
+        outVx = (latest.x - anchor->x) / dtSec;
+        outVy = (latest.y - anchor->y) / dtSec;
+    }
+
+    void launchMomentum(double vx, double vy)
+    {
+        if (!flickable_ || !flickable_->isVisible() || !flickable_->isEnabled() || isDragging())
+            return;
+
+        const double minY = minContentY();
+        const double maxY = maxContentY();
+        const double minX = minContentX();
+        const double maxX = maxContentX();
+        const bool canScrollY = (maxY > minY + kBoundEpsilon);
+        const bool canScrollX = (maxX > minX + kBoundEpsilon);
+
+        bool useVertical = false;
+        double vel = 0.0;
+        if (canScrollY && (!canScrollX || std::abs(vy) >= std::abs(vx))) {
+            useVertical = true;
+            vel = vy;
+        } else if (canScrollX) {
+            useVertical = false;
+            vel = vx;
+        } else {
+            return;
+        }
+
+        if (std::abs(vel) < kMinLaunchVelocity)
+            return;
+
+        const double curPos = useVertical ? currentContentY() : currentContentX();
+        const double minB = useVertical ? minY : minX;
+        const double maxB = useVertical ? maxY : maxX;
+
+        // If already dragged past bounds, let Qt's native rebound transition settle it.
+        if (curPos < minB - kBoundEpsilon || curPos > maxB + kBoundEpsilon)
+            return;
+
+        // Consecutive flick boost in the same direction (like iOS UIScrollView).
+        if (prevStoppedAxisVertical_ == useVertical && prevStoppedTimeNs_ > 0) {
+            const double sinceStopMs = static_cast<double>(clock_.nsecsElapsed() - prevStoppedTimeNs_) / 1e6;
+            if (sinceStopMs <= kStackWindowMs && (vel * prevStoppedVel_ > 0.0)) {
+                vel += 0.5 * prevStoppedVel_;
+            }
+        }
+        prevStoppedVel_ = 0.0;
+        prevStoppedTimeNs_ = 0;
+
+        vel = std::clamp(vel, -kMaxLaunchVelocity, kMaxLaunchVelocity);
+
+        // Cancel Qt's linear flick so only our exponential curve drives contentY/X.
+        QMetaObject::invokeMethod(flickable_, "cancelFlick", Qt::DirectConnection);
+
+        verticalAxis_ = useVertical;
+        glideStartPos_ = curPos;
+        glideV0_ = vel;
+        currentGlideVel_ = vel;
+        lastWrittenPos_ = curPos;
+        phase_ = Phase::Gliding;
+
+        attachWindowFilter();
+        anim_.start();
+    }
+
+    void writePosition(double pos)
+    {
+        if (!flickable_)
+            return;
+        updatingContent_ = true;
+        flickable_->setProperty(verticalAxis_ ? "contentY" : "contentX", pos);
+        lastWrittenPos_ = verticalAxis_ ? currentContentY() : currentContentX();
+        updatingContent_ = false;
+    }
+
+    void beginBoundaryRebound(bool isMinBound, double impactVel)
+    {
+        const double dim = std::clamp(
+            verticalAxis_ ? flickable_->height() : flickable_->width(), 80.0, 640.0);
+        const double maxPeak = std::min(140.0, dim * 0.28);
+        const double maxOutwardVel = maxPeak * std::exp(1.0) * kSpringOmega;
+
+        double v0 = kRubberBandCoefficient * impactVel;
+        if (isMinBound) {
+            v0 = std::clamp(v0, -maxOutwardVel, 0.0);
+        } else {
+            v0 = std::clamp(v0, 0.0, maxOutwardVel);
+        }
+
+        const double bound = isMinBound
+            ? (verticalAxis_ ? minContentY() : minContentX())
+            : (verticalAxis_ ? maxContentY() : maxContentX());
+
+        if (std::abs(v0) < kSettleEpsilonVel) {
+            writePosition(bound);
+            stopAnimation(false);
+            return;
+        }
+
+        reboundIsMin_ = isMinBound;
+        reboundV0_ = v0;
+        reboundStartMs_ = -1;
+        phase_ = Phase::Rebounding;
+        writePosition(bound);
+    }
+
+    void stepAnimation(int elapsedMs)
+    {
+        if (stopping_ || !flickable_ || isDragging()) {
+            if (!stopping_)
+                stopAnimation(false);
+            return;
+        }
+
+        if (phase_ == Phase::Gliding) {
+            const double t = static_cast<double>(elapsedMs) / 1000.0;
+            const double decay = std::exp(-kDecelLambda * t);
+            const double vel = glideV0_ * decay;
+            const double pos = glideStartPos_ + (glideV0_ / kDecelLambda) * (1.0 - decay);
+            currentGlideVel_ = vel;
+
+            const double minB = verticalAxis_ ? minContentY() : minContentX();
+            const double maxB = verticalAxis_ ? maxContentY() : maxContentX();
+
+            if (pos < minB) {
+                beginBoundaryRebound(true, vel);
+                return;
+            }
+            if (pos > maxB) {
+                beginBoundaryRebound(false, vel);
+                return;
+            }
+
+            writePosition(pos);
+            if (std::abs(vel) < kStopVelocity) {
+                stopAnimation(false);
+            }
+            return;
+        }
+
+        if (phase_ == Phase::Rebounding) {
+            if (reboundStartMs_ < 0)
+                reboundStartMs_ = elapsedMs;
+            const double t = static_cast<double>(elapsedMs - reboundStartMs_) / 1000.0;
+            const double bound = reboundIsMin_
+                ? (verticalAxis_ ? minContentY() : minContentX())
+                : (verticalAxis_ ? maxContentY() : maxContentX());
+
+            const double decay = std::exp(-kSpringOmega * t);
+            const double offset = (reboundV0_ * t) * decay;
+            const double vel = reboundV0_ * (1.0 - kSpringOmega * t) * decay;
+
+            if (t >= kMaxReboundSeconds
+                || (t > 0.05 && std::abs(offset) < kSettleEpsilonPx && std::abs(vel) < kSettleEpsilonVel)) {
+                writePosition(bound);
+                stopAnimation(false);
+                return;
+            }
+            writePosition(bound + offset);
+        }
+    }
+
+    QPointer<QQuickItem> flickable_;
+    QPointer<QObject> windowFilterTarget_;
+    SpringReboundAnimation anim_;
+    QElapsedTimer clock_;
+    std::deque<Sample> samples_;
+
+    bool dragActive_ = false;
+    bool updatingContent_ = false;
+    bool stopping_ = false;
+    bool verticalAxis_ = true;
+    Phase phase_ = Phase::Idle;
+    quint64 launchToken_ = 0;
+
+    double glideStartPos_ = 0.0;
+    double glideV0_ = 0.0;
+    double currentGlideVel_ = 0.0;
+    double lastWrittenPos_ = 0.0;
+
+    bool prevStoppedAxisVertical_ = true;
+    double prevStoppedVel_ = 0.0;
+    qint64 prevStoppedTimeNs_ = 0;
+
+    bool reboundIsMin_ = true;
+    double reboundV0_ = 0.0;
+    int reboundStartMs_ = -1;
+};
+#endif
+
 } // namespace
 
 void installOverscrollFilter(const QVariant &item)
@@ -628,6 +1133,15 @@ void installOverscrollFilter(const QVariant &item)
     auto *quickItem = qobject_cast<QQuickItem *>(item.value<QObject *>());
     if (!quickItem)
         return;
+
+#if defined(Q_OS_IOS) || defined(Q_OS_ANDROID)
+    for (auto *child : quickItem->children()) {
+        if (dynamic_cast<IosTouchMomentumFilter *>(child))
+            return;
+    }
+    new IosTouchMomentumFilter(quickItem);
+    return;
+#endif
 
     for (auto *child : quickItem->children()) {
         if (dynamic_cast<ListOverscrollFilter *>(child))

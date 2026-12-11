@@ -36,15 +36,17 @@ static void dispatch_event(AppleMediaBridge* bridge, AppleMediaEventKind kind, d
 
 #if TARGET_OS_IPHONE
 static void configure_ios_background_audio_session(bool activate) {
-    AVAudioSession* session = [AVAudioSession sharedInstance];
-    NSError* error = nil;
-    [session setCategory:AVAudioSessionCategoryPlayback
-                    mode:AVAudioSessionModeDefault
-                 options:0
-                   error:&error];
-    if (activate) {
-        [session setActive:YES error:&error];
-    }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        AVAudioSession* session = [AVAudioSession sharedInstance];
+        NSError* error = nil;
+        [session setCategory:AVAudioSessionCategoryPlayback
+                        mode:AVAudioSessionModeDefault
+                     options:0
+                       error:&error];
+        if (activate) {
+            [session setActive:YES error:&error];
+        }
+    });
 }
 #endif
 

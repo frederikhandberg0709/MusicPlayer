@@ -3,6 +3,8 @@ import QtQuick.Controls
 import QtQuick.Effects
 
 // Album artwork with truly rounded corners and a playful gradient placeholder.
+// Uses a single lightweight Image when fadeDuration === 0 (list rows) and
+// CrossfadeImage only when crossfading (now-playing / full-screen art).
 Item {
     id: root
 
@@ -14,8 +16,16 @@ Item {
 
     // Crossfade length when `source` changes (0 = swap instantly, the default for list rows)
     property int fadeDuration: 0
+    // Latch crossfade mode once enabled so temporary `fadeDuration: 0` (e.g. during swipe
+    // settle in FullScreenPlayer) swaps immediately without destroying CrossfadeImage.
+    property bool _everCrossfaded: false
+    readonly property bool useCrossfade: _everCrossfaded || fadeDuration > 0
 
-    readonly property bool hasImage: img.hasImage
+    onFadeDurationChanged: if (fadeDuration > 0) _everCrossfaded = true
+    Component.onCompleted: if (fadeDuration > 0) _everCrossfaded = true
+    readonly property bool hasImage: useCrossfade
+        ? (crossfadeLoader.item ? crossfadeLoader.item.hasImage : false)
+        : (staticImg.source.toString().length > 0 && staticImg.status === Image.Ready)
 
     Accessible.ignored: true
 
@@ -44,14 +54,39 @@ Item {
         }
     }
 
-    CrossfadeImage {
-        id: img
+    Item {
+        id: imgContainer
         anchors.fill: parent
-        source: root.source
-        sourceSize: root.sourceSize
-        duration: root.fadeDuration
-        mipmap: true
         visible: false
+
+        // Fast path for list rows (fadeDuration === 0): single async Image
+        Image {
+            id: staticImg
+            anchors.fill: parent
+            visible: !root.useCrossfade
+            source: root.useCrossfade ? "" : root.source
+            sourceSize.width: root.sourceSize
+            sourceSize.height: root.sourceSize
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: true
+            cache: true
+            smooth: true
+            mipmap: false
+        }
+
+        // Crossfade path for hero/now-playing artwork (fadeDuration > 0)
+        Loader {
+            id: crossfadeLoader
+            anchors.fill: parent
+            active: root.useCrossfade
+            visible: root.useCrossfade
+            sourceComponent: CrossfadeImage {
+                source: root.source
+                sourceSize: root.sourceSize
+                duration: root.fadeDuration
+                mipmap: false
+            }
+        }
     }
 
     Rectangle {
@@ -65,7 +100,7 @@ Item {
 
     MultiEffect {
         anchors.fill: parent
-        source: img
+        source: imgContainer
         visible: root.hasImage
         maskEnabled: true
         maskSource: mask

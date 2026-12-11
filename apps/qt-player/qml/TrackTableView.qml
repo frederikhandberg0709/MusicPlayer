@@ -133,69 +133,63 @@ Item {
         }
     }
 
-    Menu {
+    ActionMenu {
         id: rowContextMenu
-        popupType: Popup.Native
+        theme: root.theme
         property int contextIndex: -1
         property var contextTrack: null
-
-        // Keep the context values after closing: native (macOS) menus emit `closed`
-        // before `triggered`, so resetting them here would make the action see stale -1/null.
-
-        MenuItem {
-            text: qsTr("Play")
-            enabled: rowContextMenu.contextIndex >= 0
-            onTriggered: root.playSortedAt(rowContextMenu.contextIndex)
-        }
-
-        MenuSeparator {}
-
-        MenuItem {
-            text: qsTr("Play Next")
-            enabled: rowContextMenu.contextTrack !== null
-            onTriggered: {
-                if (rowContextMenu.contextTrack)
-                    player.playNext(rowContextMenu.contextTrack.id)
+        headerTitle: contextTrack ? (contextTrack.title || "") : ""
+        headerSubtitle: contextTrack ? (contextTrack.artist || "") : ""
+        headerArtworkUrl: contextTrack ? (contextTrack.artworkUrl || "") : ""
+        items: [
+            {
+                text: qsTr("Play"),
+                enabled: rowContextMenu.contextIndex >= 0,
+                triggered: function() { root.playSortedAt(rowContextMenu.contextIndex) }
+            },
+            { separator: true },
+            {
+                text: qsTr("Play Next"),
+                enabled: rowContextMenu.contextTrack !== null,
+                triggered: function() {
+                    if (rowContextMenu.contextTrack)
+                        player.playNext(rowContextMenu.contextTrack.id)
+                }
+            },
+            {
+                text: qsTr("Add to Up Next Queue"),
+                enabled: rowContextMenu.contextTrack !== null,
+                triggered: function() {
+                    if (rowContextMenu.contextTrack)
+                        player.addToQueue(rowContextMenu.contextTrack.id)
+                }
+            },
+            {
+                text: qsTr("Add to Playlist..."),
+                enabled: rowContextMenu.contextTrack !== null,
+                triggered: function() {
+                    if (rowContextMenu.contextTrack)
+                        root.addToPlaylistRequested(rowContextMenu.contextTrack.id, rowContextMenu.contextTrack.title)
+                }
+            },
+            { separator: true },
+            {
+                text: qsTr("Go to Artist"),
+                enabled: rowContextMenu.contextTrack !== null && !!(rowContextMenu.contextTrack.artist && rowContextMenu.contextTrack.artist.length > 0),
+                triggered: function() {
+                    if (rowContextMenu.contextTrack && rowContextMenu.contextTrack.artist)
+                        root.openArtistRequested(rowContextMenu.contextTrack.artist)
+                }
+            },
+            {
+                text: qsTr("Go to Album"),
+                enabled: rowContextMenu.contextTrack !== null && !!(rowContextMenu.contextTrack.album && rowContextMenu.contextTrack.album.length > 0),
+                triggered: function() {
+                    if (rowContextMenu.contextTrack && rowContextMenu.contextTrack.album)
+                        root.openAlbumRequested(rowContextMenu.contextTrack.album)
+                }
             }
-        }
-
-        MenuItem {
-            text: qsTr("Add to Up Next Queue")
-            enabled: rowContextMenu.contextTrack !== null
-            onTriggered: {
-                if (rowContextMenu.contextTrack)
-                    player.addToQueue(rowContextMenu.contextTrack.id)
-            }
-        }
-
-        MenuItem {
-            text: qsTr("Add to Playlist...")
-            enabled: rowContextMenu.contextTrack !== null
-            onTriggered: {
-                if (rowContextMenu.contextTrack)
-                    root.addToPlaylistRequested(rowContextMenu.contextTrack.id, rowContextMenu.contextTrack.title)
-            }
-        }
-
-        MenuSeparator {}
-
-        MenuItem {
-            text: qsTr("Go to Artist")
-            enabled: rowContextMenu.contextTrack !== null && !!(rowContextMenu.contextTrack.artist && rowContextMenu.contextTrack.artist.length > 0)
-            onTriggered: {
-                if (rowContextMenu.contextTrack && rowContextMenu.contextTrack.artist)
-                    root.openArtistRequested(rowContextMenu.contextTrack.artist)
-            }
-        }
-
-        MenuItem {
-            text: qsTr("Go to Album")
-            enabled: rowContextMenu.contextTrack !== null && !!(rowContextMenu.contextTrack.album && rowContextMenu.contextTrack.album.length > 0)
-            onTriggered: {
-                if (rowContextMenu.contextTrack && rowContextMenu.contextTrack.album)
-                    root.openAlbumRequested(rowContextMenu.contextTrack.album)
-            }
-        }
+        ]
     }
 
     ColumnLayout {
@@ -272,10 +266,13 @@ Item {
             Layout.topMargin: root.isCompact ? 0 : 6
             clip: true
             spacing: root.isCompact ? 4 : 2
+            cacheBuffer: 960
+            reuseItems: true
             model: root.sortedSongs
             keyNavigationEnabled: true
             activeFocusOnTab: true
-            boundsBehavior: Flickable.StopAtBounds
+            boundsBehavior: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? Flickable.DragAndOvershootBounds : Flickable.StopAtBounds
+            rebound: Transition { NumberAnimation { properties: "x,y"; duration: 420; easing.type: Easing.OutQuint } }
             Component.onCompleted: ScrollPhysics.installOverscrollFilter(trackListView)
             ScrollBar.vertical: OverlayScrollBar {
                 policy: trackListView.contentHeight + trackListView.topMargin + trackListView.bottomMargin > trackListView.height + 0.5
@@ -319,7 +316,7 @@ Item {
 
                 color: isCurrent
                     ? root.theme.navSelected
-                    : ((rowMouse.containsMouse || isContextTarget) ? root.theme.bgHover : "transparent")
+                    : ((rowMouse.containsMouse || rowMouse.pressed || isContextTarget) ? root.theme.bgHover : "transparent")
                 border.color: isContextTarget
                     ? root.theme.borderAccent
                     : (isFocusedRow ? root.theme.focusRing : "transparent")
@@ -339,6 +336,7 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    pressAndHoldInterval: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? 400 : 800
                     cursorShape: Qt.PointingHandCursor
                     onClicked: function(mouse) {
                         trackListView.currentIndex = rowItem.index
@@ -350,158 +348,179 @@ Item {
                     }
                     onPressAndHold: function(mouse) {
                         trackListView.currentIndex = rowItem.index
+                        player.triggerHapticIos()
                         root.openRowContextMenu(rowItem.index, modelData, rowMouse, mouse.x, mouse.y)
                     }
                 }
 
-                // DESKTOP DENSE TABLE ROW
-                RowLayout {
-                    visible: !root.isCompact
+                // Only instantiate the active layout (desktop vs compact) so mobile rows
+                // never allocate hidden desktop ArtworkImage / MultiEffect / Labels.
+                Loader {
                     anchors.fill: parent
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 14
-                    spacing: 12
+                    sourceComponent: root.isCompact ? compactRowComponent : desktopRowComponent
+                }
+            }
+        }
+    }
 
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 220
-                        spacing: 12
+    Component {
+        id: desktopRowComponent
 
-                        ArtworkImage {
-                            Layout.preferredWidth: 34
-                            Layout.preferredHeight: 34
-                            theme: root.theme
-                            source: modelData.artworkUrl || ""
-                            radius: 7
-                            sourceSize: 96
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 12
+            anchors.rightMargin: 14
+            spacing: 12
 
-                            // Now-playing indicator over the cover art
-                            Rectangle {
-                                anchors.fill: parent
-                                visible: rowItem.isCurrent
-                                radius: 7
-                                color: Qt.rgba(0, 0, 0, 0.55)
+            readonly property var rowData: parent && parent.parent ? parent.parent.modelData : null
+            readonly property bool isCurrent: parent && parent.parent ? parent.parent.isCurrent : false
 
-                                EqBars {
-                                    anchors.centerIn: parent
-                                    width: 14
-                                    height: 12
-                                    color: root.theme.accentBright
-                                    running: rowItem.isCurrent && player.playing
-                                }
-                            }
-                        }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 220
+                spacing: 12
 
-                        Label {
-                            Layout.fillWidth: true
-                            text: modelData.title
-                            color: rowItem.isCurrent ? root.theme.textAccent : root.theme.textPrimary
-                            font.pixelSize: 13
-                            font.weight: rowItem.isCurrent ? Font.DemiBold : Font.Medium
-                            elide: Text.ElideRight
-                        }
-                    }
+                ArtworkImage {
+                    Layout.preferredWidth: 34
+                    Layout.preferredHeight: 34
+                    theme: root.theme
+                    source: rowData ? (rowData.artworkUrl || "") : ""
+                    radius: 7
+                    sourceSize: 96
 
-                    Label {
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 140
-                        text: modelData.artist
-                        color: root.theme.textSecondary
-                        font.pixelSize: 13
-                        elide: Text.ElideRight
-                    }
+                    Rectangle {
+                        anchors.fill: parent
+                        visible: isCurrent
+                        radius: 7
+                        color: Qt.rgba(0, 0, 0, 0.55)
 
-                    Label {
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 150
-                        text: modelData.album
-                        color: root.theme.textSecondary
-                        font.pixelSize: 13
-                        elide: Text.ElideRight
-                    }
-
-                    Item {
-                        Layout.preferredWidth: 56
-                        Layout.fillHeight: true
-
-                        Rectangle {
+                        EqBars {
                             anchors.centerIn: parent
-                            width: fmtLbl.implicitWidth + 14
-                            height: 20
-                            radius: 10
-                            color: modelData.lossless ? root.theme.badgeLosslessBg : root.theme.badgeFormatBg
-
-                            Label {
-                                id: fmtLbl
-                                anchors.centerIn: parent
-                                text: modelData.format
-                                color: modelData.lossless ? root.theme.badgeLosslessText : root.theme.badgeFormatText
-                                font.pixelSize: 10
-                                font.weight: Font.Bold
-                                font.letterSpacing: 0.6
-                            }
+                            width: 14
+                            height: 12
+                            color: root.theme.accentBright
+                            running: isCurrent && player.playing
                         }
-                    }
-
-                    Label {
-                        Layout.preferredWidth: 48
-                        text: root.formatTimeFn(modelData.durationSecs)
-                        color: root.theme.textMuted
-                        font.pixelSize: 12
-                        font.features: { "tnum": 1 }
-                        horizontalAlignment: Text.AlignRight
                     }
                 }
 
-                // COMPACT / MOBILE TOUCH-FRIENDLY ROW
-                RowLayout {
-                    visible: root.isCompact
-                    anchors.fill: parent
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 8
-                    spacing: 10
+                Label {
+                    Layout.fillWidth: true
+                    text: rowData ? rowData.title : ""
+                    color: isCurrent ? root.theme.textAccent : root.theme.textPrimary
+                    font.pixelSize: 13
+                    font.weight: isCurrent ? Font.DemiBold : Font.Medium
+                    elide: Text.ElideRight
+                }
+            }
 
-                    ArtworkImage {
-                        Layout.preferredWidth: 44
-                        Layout.preferredHeight: 44
-                        theme: root.theme
-                        source: modelData.artworkUrl || ""
-                        radius: 8
-                        sourceSize: 128
+            Label {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 140
+                text: rowData ? rowData.artist : ""
+                color: root.theme.textSecondary
+                font.pixelSize: 13
+                elide: Text.ElideRight
+            }
+
+            Label {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 150
+                text: rowData ? rowData.album : ""
+                color: root.theme.textSecondary
+                font.pixelSize: 13
+                elide: Text.ElideRight
+            }
+
+            Item {
+                Layout.preferredWidth: 56
+                Layout.fillHeight: true
+
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: fmtLbl.implicitWidth + 14
+                    height: 20
+                    radius: 10
+                    color: rowData && rowData.lossless ? root.theme.badgeLosslessBg : root.theme.badgeFormatBg
+
+                    Label {
+                        id: fmtLbl
+                        anchors.centerIn: parent
+                        text: rowData ? rowData.format : ""
+                        color: rowData && rowData.lossless ? root.theme.badgeLosslessText : root.theme.badgeFormatText
+                        font.pixelSize: 10
+                        font.weight: Font.Bold
+                        font.letterSpacing: 0.6
                     }
+                }
+            }
 
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 2
+            Label {
+                Layout.preferredWidth: 48
+                text: rowData ? root.formatTimeFn(rowData.durationSecs) : ""
+                color: root.theme.textMuted
+                font.pixelSize: 12
+                font.features: { "tnum": 1 }
+                horizontalAlignment: Text.AlignRight
+            }
+        }
+    }
 
-                        Label {
-                            Layout.fillWidth: true
-                            text: modelData.title
-                            color: rowItem.isCurrent ? root.theme.textAccent : root.theme.textPrimary
-                            font.pixelSize: 14
-                            font.weight: rowItem.isCurrent ? Font.DemiBold : Font.Medium
-                            elide: Text.ElideRight
-                        }
+    Component {
+        id: compactRowComponent
 
-                        Label {
-                            Layout.fillWidth: true
-                            text: qsTr("%1 • %2").arg(modelData.artist).arg(root.formatTimeFn(modelData.durationSecs))
-                            color: root.theme.textSecondary
-                            font.pixelSize: 12
-                            elide: Text.ElideRight
-                        }
-                    }
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 10
+            anchors.rightMargin: 8
+            spacing: 10
 
-                    IconButton {
-                        id: compactMenuBtn
-                        theme: root.theme
-                        size: 40
-                        icon: "more"
-                        tooltip: qsTr("More options for %1").arg(modelData.title)
-                        onClicked: {
-                            trackListView.currentIndex = rowItem.index
-                            root.openRowContextMenu(rowItem.index, modelData, compactMenuBtn, 0, compactMenuBtn.height)
-                        }
+            readonly property var rowHost: parent ? parent.parent : null
+            readonly property var rowData: rowHost ? rowHost.modelData : null
+            readonly property int rowIndex: rowHost ? rowHost.index : -1
+            readonly property bool isCurrent: rowHost ? rowHost.isCurrent : false
+
+            ArtworkImage {
+                Layout.preferredWidth: 44
+                Layout.preferredHeight: 44
+                theme: root.theme
+                source: rowData ? (rowData.artworkUrl || "") : ""
+                radius: 8
+                sourceSize: 128
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 2
+
+                Label {
+                    Layout.fillWidth: true
+                    text: rowData ? rowData.title : ""
+                    color: isCurrent ? root.theme.textAccent : root.theme.textPrimary
+                    font.pixelSize: 14
+                    font.weight: isCurrent ? Font.DemiBold : Font.Medium
+                    elide: Text.ElideRight
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: rowData ? qsTr("%1 • %2").arg(rowData.artist).arg(root.formatTimeFn(rowData.durationSecs)) : ""
+                    color: root.theme.textSecondary
+                    font.pixelSize: 12
+                    elide: Text.ElideRight
+                }
+            }
+
+            IconButton {
+                id: compactMenuBtn
+                theme: root.theme
+                size: 40
+                icon: "more"
+                tooltip: rowData ? qsTr("More options for %1").arg(rowData.title) : ""
+                onClicked: {
+                    if (rowIndex >= 0 && rowData) {
+                        trackListView.currentIndex = rowIndex
+                        root.openRowContextMenu(rowIndex, rowData, compactMenuBtn, 0, compactMenuBtn.height)
                     }
                 }
             }

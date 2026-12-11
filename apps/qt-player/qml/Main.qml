@@ -93,6 +93,20 @@ ApplicationWindow {
         settingsView.page = "equalizer"
         window.activeTab = window.settingsTab
     }
+    function openFolderPicker() {
+        if (Qt.platform.os === "ios") {
+            player.pickMusicFolderIos()
+        } else {
+            folderDialog.open()
+        }
+    }
+    function openAudioFilePicker() {
+        if (Qt.platform.os === "ios") {
+            player.pickAudioFileIos()
+        } else {
+            fileDialog.open()
+        }
+    }
     readonly property var themeOptions: [
         { key: "dark", label: qsTr("Dark") },
         { key: "light", label: qsTr("Light") },
@@ -332,13 +346,13 @@ ApplicationWindow {
                     Platform.MenuItem {
                         text: qsTr("Open Audio File...")
                         shortcut: StandardKey.Open
-                        onTriggered: fileDialog.open()
+                        onTriggered: window.openAudioFilePicker()
                     }
 
                     Platform.MenuItem {
                         text: qsTr("Add Music Folder...")
                         shortcut: "Ctrl+Shift+O"
-                        onTriggered: folderDialog.open()
+                        onTriggered: window.openFolderPicker()
                     }
 
                     Platform.MenuSeparator {}
@@ -467,12 +481,12 @@ ApplicationWindow {
 
             MenuItem {
                 text: qsTr("Open Audio File...")
-                onTriggered: fileDialog.open()
+                onTriggered: window.openAudioFilePicker()
             }
 
             MenuItem {
                 text: qsTr("Add Music Folder...")
-                onTriggered: folderDialog.open()
+                onTriggered: window.openFolderPicker()
             }
 
             MenuSeparator {}
@@ -643,12 +657,12 @@ ApplicationWindow {
     Shortcut {
         sequences: [StandardKey.Open]
         enabled: !window.useNativeMenuBar
-        onActivated: fileDialog.open()
+        onActivated: window.openAudioFilePicker()
     }
     Shortcut {
         sequence: "Ctrl+Shift+O"
         enabled: !window.useNativeMenuBar
-        onActivated: folderDialog.open()
+        onActivated: window.openFolderPicker()
     }
     Shortcut {
         sequences: [StandardKey.Find]
@@ -1147,14 +1161,14 @@ ApplicationWindow {
                                         iconSize: 16
                                         icon: "plus"
                                         text: qsTr("Add Music Folder…")
-                                        onClicked: folderDialog.open()
+                                        onClicked: window.openFolderPicker()
                                     }
 
                                     IconButton {
                                         theme: theme
                                         size: 40
                                         text: qsTr("Open Single File…")
-                                        onClicked: fileDialog.open()
+                                        onClicked: window.openAudioFilePicker()
                                     }
                                 }
                             }
@@ -1197,7 +1211,9 @@ ApplicationWindow {
                             cellWidth: window.isCompact ? Math.floor(width / 2) : Math.floor(width / Math.max(1, Math.floor(width / 196)))
                             cellHeight: cellWidth + 64
                             model: window.albumsModel
-                            boundsBehavior: Flickable.StopAtBounds
+                            cacheBuffer: 960
+                            boundsBehavior: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? Flickable.DragAndOvershootBounds : Flickable.StopAtBounds
+                            rebound: Transition { NumberAnimation { properties: "x,y"; duration: 420; easing.type: Easing.OutQuint } }
                             Component.onCompleted: ScrollPhysics.installOverscrollFilter(albumsGrid)
                             ScrollBar.vertical: OverlayScrollBar {
                                 policy: albumsGrid.contentHeight + albumsGrid.topMargin + albumsGrid.bottomMargin > albumsGrid.height + 0.5
@@ -1291,7 +1307,9 @@ ApplicationWindow {
                             cellWidth: window.isCompact ? Math.floor(width / 2) : Math.floor(width / Math.max(1, Math.floor(width / 196)))
                             cellHeight: cellWidth + 64
                             model: window.artistsModel
-                            boundsBehavior: Flickable.StopAtBounds
+                            cacheBuffer: 960
+                            boundsBehavior: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? Flickable.DragAndOvershootBounds : Flickable.StopAtBounds
+                            rebound: Transition { NumberAnimation { properties: "x,y"; duration: 420; easing.type: Easing.OutQuint } }
                             Component.onCompleted: ScrollPhysics.installOverscrollFilter(artistsGrid)
                             ScrollBar.vertical: OverlayScrollBar {
                                 policy: artistsGrid.contentHeight + artistsGrid.topMargin + artistsGrid.bottomMargin > artistsGrid.height + 0.5
@@ -1447,8 +1465,8 @@ ApplicationWindow {
                         isCompact: window.isCompact
                         foldersModel: window.foldersModel
                         themeOptions: window.themeOptions
-                        onRequestAddFolder: folderDialog.open()
-                        onRequestOpenFile: fileDialog.open()
+                        onRequestAddFolder: window.openFolderPicker()
+                        onRequestOpenFile: window.openAudioFilePicker()
                         onRequestOpenShortcuts: shortcutsDialog.open()
                     }
                 }
@@ -1591,20 +1609,20 @@ ApplicationWindow {
                                    : ("" + player.playbackSpeed)) + "×"
                             active: Math.abs(player.playbackSpeed - 1.0) > 0.01
                             tooltip: qsTr("Playback speed")
-                            onClicked: speedMenu.popup(speedButton, 0, -speedMenu.implicitHeight - 6)
+                            onClicked: speedMenu.popup(speedButton, 0, -210)
 
-                            Menu {
+                            ActionMenu {
                                 id: speedMenu
-                                Repeater {
-                                    model: window.speedOptions
-                                    MenuItem {
-                                        required property var modelData
-                                        text: modelData + "×"
-                                        checkable: true
-                                        checked: Math.abs(modelData - player.playbackSpeed) < 0.02
-                                        onTriggered: player.applyPlaybackSpeed(modelData)
+                                theme: theme
+                                headerTitle: qsTr("Playback Speed")
+                                items: (window.speedOptions || []).map(function(opt) {
+                                    return {
+                                        text: opt + "×",
+                                        checkable: true,
+                                        checked: Math.abs(opt - player.playbackSpeed) < 0.02,
+                                        triggered: function() { player.applyPlaybackSpeed(opt) }
                                     }
-                                }
+                                })
                             }
                         }
 

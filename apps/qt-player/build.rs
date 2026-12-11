@@ -7,6 +7,8 @@ fn main() {
         println!("cargo:rerun-if-changed=platform/apple/apple_media_bridge.mm");
         println!("cargo:rerun-if-changed=platform/apple/macos_window_menu.h");
         println!("cargo:rerun-if-changed=platform/apple/macos_window_menu.mm");
+        println!("cargo:rerun-if-changed=platform/apple/ios_document_picker.h");
+        println!("cargo:rerun-if-changed=platform/apple/ios_document_picker.mm");
 
         let mut build = cc::Build::new();
         build
@@ -18,6 +20,9 @@ fn main() {
         if target_os == "macos" {
             build.file("platform/apple/macos_window_menu.mm");
         }
+        if target_os == "ios" {
+            build.file("platform/apple/ios_document_picker.mm");
+        }
         build.compile("apple_media_bridge");
 
         println!("cargo:rustc-link-lib=framework=Foundation");
@@ -25,6 +30,7 @@ fn main() {
         if target_os == "ios" {
             println!("cargo:rustc-link-lib=framework=AVFoundation");
             println!("cargo:rustc-link-lib=framework=UIKit");
+            println!("cargo:rustc-link-lib=framework=UniformTypeIdentifiers");
         } else {
             println!("cargo:rustc-link-lib=framework=AppKit");
         }
@@ -61,7 +67,8 @@ fn main() {
             .qml_file("qml/AddToPlaylistDialog.qml")
             .qml_file("qml/PlaylistNameSheet.qml")
             .qml_file("qml/AddSongsSheet.qml")
-            .qml_file("qml/ListReorder.qml"),
+            .qml_file("qml/ListReorder.qml")
+            .qml_file("qml/ActionMenu.qml"),
     )
     .qt_module("Quick")
     .include_dir("src")
