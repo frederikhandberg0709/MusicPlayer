@@ -1589,15 +1589,6 @@ ApplicationWindow {
                             }
                         }
 
-                        Label {
-                            visible: !player.hasTrack
-                            Layout.maximumWidth: 200
-                            text: qsTr("Drop a file here or pick a song")
-                            color: theme.textMuted
-                            font.pixelSize: 12
-                            elide: Text.ElideRight
-                        }
-
                         IconButton {
                             id: speedButton
                             theme: theme
