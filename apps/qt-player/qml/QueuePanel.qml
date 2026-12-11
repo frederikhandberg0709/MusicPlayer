@@ -377,34 +377,14 @@ Rectangle {
                     }
                 }
 
-                Label {
-                    visible: root.upNextItems.length === 0
-                    Layout.fillWidth: true
-                    text: qsTr("Queue is empty")
-                    color: root.theme.textMuted
-                    font.pixelSize: 12
-                    wrapMode: Text.Wrap
-                }
-
                 // Spacer: the column's spacing above it becomes the gap before the first row
                 Item { Layout.preferredHeight: 0 }
             }
 
+            // Breathing room below the last row
             footer: Item {
                 width: ListView.view.width
-                height: root.upcomingItems.length === 0 ? footerHint.implicitHeight + 8 : 12
-
-                Label {
-                    id: footerHint
-                    visible: root.upcomingItems.length === 0
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.bottom: parent.bottom
-                    text: qsTr("Nothing else from the current source.")
-                    color: root.theme.textMuted
-                    font.pixelSize: 12
-                    wrapMode: Text.Wrap
-                }
+                height: 12
             }
 
             delegate: Item {
