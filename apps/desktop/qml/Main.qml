@@ -1204,7 +1204,7 @@ ApplicationWindow {
                             cellHeight: cellWidth + 64
                             model: window.albumsModel
                             cacheBuffer: 960
-                            boundsBehavior: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? Flickable.DragAndOvershootBounds : Flickable.StopAtBounds
+                            boundsBehavior: Flickable.StopAtBounds
                             rebound: Transition { NumberAnimation { properties: "x,y"; duration: 420; easing.type: Easing.OutQuint } }
                             Component.onCompleted: ScrollPhysics.installOverscrollFilter(albumsGrid)
                             ScrollBar.vertical: OverlayScrollBar {
@@ -1300,7 +1300,7 @@ ApplicationWindow {
                             cellHeight: cellWidth + 64
                             model: window.artistsModel
                             cacheBuffer: 960
-                            boundsBehavior: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? Flickable.DragAndOvershootBounds : Flickable.StopAtBounds
+                            boundsBehavior: Flickable.StopAtBounds
                             rebound: Transition { NumberAnimation { properties: "x,y"; duration: 420; easing.type: Easing.OutQuint } }
                             Component.onCompleted: ScrollPhysics.installOverscrollFilter(artistsGrid)
                             ScrollBar.vertical: OverlayScrollBar {

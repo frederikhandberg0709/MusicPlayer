@@ -271,7 +271,7 @@ Item {
             model: root.sortedSongs
             keyNavigationEnabled: true
             activeFocusOnTab: true
-            boundsBehavior: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? Flickable.DragAndOvershootBounds : Flickable.StopAtBounds
+            boundsBehavior: Flickable.StopAtBounds
             rebound: Transition { NumberAnimation { properties: "x,y"; duration: 420; easing.type: Easing.OutQuint } }
             Component.onCompleted: ScrollPhysics.installOverscrollFilter(trackListView)
             ScrollBar.vertical: OverlayScrollBar {
@@ -336,7 +336,6 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
-                    pressAndHoldInterval: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? 400 : 800
                     cursorShape: Qt.PointingHandCursor
                     onClicked: function(mouse) {
                         trackListView.currentIndex = rowItem.index
@@ -346,9 +345,16 @@ Item {
                             root.playSortedAt(rowItem.index)
                         }
                     }
-                    onPressAndHold: function(mouse) {
+                }
+
+                TapHandler {
+                    acceptedDevices: PointerDevice.TouchScreen
+                    gesturePolicy: TapHandler.DragThreshold
+                    grabPermissions: PointerHandler.ApprovesTakeOverByAnything
+                    longPressThreshold: 0.5
+                    onLongPressed: {
                         trackListView.currentIndex = rowItem.index
-                        root.openRowContextMenu(rowItem.index, modelData, rowMouse, mouse.x, mouse.y)
+                        root.openRowContextMenu(rowItem.index, modelData, rowMouse, point.position.x, point.position.y)
                     }
                 }
 

@@ -551,7 +551,7 @@ Item {
                     spacing: root.stacked ? 6 : 4
                     cacheBuffer: 960
                     model: root.playlistsModel
-                    boundsBehavior: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? Flickable.DragAndOvershootBounds : Flickable.StopAtBounds
+                    boundsBehavior: Flickable.StopAtBounds
                     rebound: Transition { NumberAnimation { properties: "x,y"; duration: 420; easing.type: Easing.OutQuint } }
                     Component.onCompleted: ScrollPhysics.installOverscrollFilter(playlistsList)
                     ScrollBar.vertical: OverlayScrollBar {
@@ -585,7 +585,6 @@ Item {
                             anchors.fill: parent
                             hoverEnabled: true
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
-                            pressAndHoldInterval: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? 400 : 800
                             cursorShape: Qt.PointingHandCursor
                             onClicked: function(mouse) {
                                 if (mouse.button === Qt.RightButton) {
@@ -594,8 +593,15 @@ Item {
                                     root.openPlaylist(plRow.modelData.id)
                                 }
                             }
-                            onPressAndHold: function(mouse) {
-                                root.openPlaylistContextMenu(plRow.modelData, plMouse, mouse.x, mouse.y)
+                        }
+
+                        TapHandler {
+                            acceptedDevices: PointerDevice.TouchScreen
+                            gesturePolicy: TapHandler.DragThreshold
+                            grabPermissions: PointerHandler.ApprovesTakeOverByAnything
+                            longPressThreshold: 0.5
+                            onLongPressed: {
+                                root.openPlaylistContextMenu(plRow.modelData, plMouse, point.position.x, point.position.y)
                             }
                         }
 
@@ -851,7 +857,7 @@ Item {
                     spacing: 4
                     cacheBuffer: 960
                     model: root.selectedPlaylistTracks
-                    boundsBehavior: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? Flickable.DragAndOvershootBounds : Flickable.StopAtBounds
+                    boundsBehavior: Flickable.StopAtBounds
                     rebound: Transition { NumberAnimation { properties: "x,y"; duration: 420; easing.type: Easing.OutQuint } }
                     Component.onCompleted: ScrollPhysics.installOverscrollFilter(playlistTracksList)
                     ScrollBar.vertical: OverlayScrollBar {
@@ -888,7 +894,6 @@ Item {
                             anchors.fill: parent
                             hoverEnabled: true
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
-                            pressAndHoldInterval: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? 400 : 800
                             cursorShape: rowContainer.isDragging ? Qt.ClosedHandCursor : (rowContainer.modelData.missing ? Qt.ArrowCursor : Qt.PointingHandCursor)
 
                             property real pressY: 0
@@ -898,10 +903,9 @@ Item {
                             onPressed: function(mouse) {
                                 pressY = mouse.y
                                 dragged = false
-                                // Mouse drags reorder the row; touch drags keep scrolling the list.
-                                canDrag = Qt.platform.os !== "ios" && Qt.platform.os !== "android"
-                                    && mouse.button === Qt.LeftButton && !trackReorder.active
-                                    && (mouse.source === undefined || mouse.source === Qt.MouseEventNotSynthesized)
+                                // Mouse drags reorder the row; touch drags keep scrolling the list (0 == Qt::MouseEventNotSynthesized).
+                                canDrag = mouse.button === Qt.LeftButton && !trackReorder.active
+                                    && (mouse.source === undefined || mouse.source === 0)
                                 preventStealing = canDrag
                             }
                             onPositionChanged: function(mouse) {
@@ -926,10 +930,17 @@ Item {
                                     player.playPlaylist(root.selectedPlaylistId, rowContainer.index, false)
                                 }
                             }
-                            onPressAndHold: function(mouse) {
-                                if (dragged)
-                                    return
-                                root.openTrackContextMenu(rowContainer.index, rowContainer.modelData, rowMouse, mouse.x, mouse.y)
+                        }
+
+                        TapHandler {
+                            acceptedDevices: PointerDevice.TouchScreen
+                            gesturePolicy: TapHandler.DragThreshold
+                            grabPermissions: PointerHandler.ApprovesTakeOverByAnything
+                            longPressThreshold: 0.5
+                            onLongPressed: {
+                                if (!rowMouse.dragged) {
+                                    root.openTrackContextMenu(rowContainer.index, rowContainer.modelData, rowMouse, point.position.x, point.position.y)
+                                }
                             }
                         }
 

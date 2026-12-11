@@ -268,7 +268,7 @@ SheetPopup {
             bottomMargin: 4
             model: root.filteredSongs
             currentIndex: -1
-            boundsBehavior: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? Flickable.DragAndOvershootBounds : Flickable.StopAtBounds
+            boundsBehavior: Flickable.StopAtBounds
             rebound: Transition { NumberAnimation { properties: "x,y"; duration: 420; easing.type: Easing.OutQuint } }
             keyNavigationEnabled: true
             Component.onCompleted: ScrollPhysics.installOverscrollFilter(songList)

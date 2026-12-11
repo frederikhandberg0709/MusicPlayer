@@ -170,7 +170,7 @@ Item {
         clip: true
         contentWidth: width
         contentHeight: eqLayout.implicitHeight + 16
-        boundsBehavior: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? Flickable.DragAndOvershootBounds : Flickable.StopAtBounds
+        boundsBehavior: Flickable.StopAtBounds
         rebound: Transition { NumberAnimation { properties: "x,y"; duration: 420; easing.type: Easing.OutQuint } }
         Component.onCompleted: ScrollPhysics.installOverscrollFilter(eqScroll)
         ScrollBar.vertical: OverlayScrollBar {
@@ -464,7 +464,7 @@ Item {
                     contentWidth: Math.max(width, slidersRow.implicitWidth)
                     contentHeight: height
                     flickableDirection: Flickable.HorizontalFlick
-                    boundsBehavior: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? Flickable.DragAndOvershootBounds : Flickable.StopAtBounds
+                    boundsBehavior: Flickable.StopAtBounds
                     rebound: Transition { NumberAnimation { properties: "x,y"; duration: 420; easing.type: Easing.OutQuint } }
                     Component.onCompleted: ScrollPhysics.installOverscrollFilter(slidersFlick)
                     ScrollBar.horizontal: OverlayScrollBar {

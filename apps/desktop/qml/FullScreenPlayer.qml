@@ -325,7 +325,11 @@ Rectangle {
         }
 
         onPressed: function(mouse) {
-            if (!root.open) return
+            // Only drag-swipe on touch screens (0 == Qt::MouseEventNotSynthesized); desktop uses trackpad scroll (onWheel).
+            if (!root.open || mouse.source === undefined || mouse.source === 0) {
+                mouse.accepted = false
+                return
+            }
             if (swipeAnim.running)
                 swipeAnim.complete()
             if (dismissAnim.running) {

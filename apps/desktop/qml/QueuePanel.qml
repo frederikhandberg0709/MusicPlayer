@@ -266,7 +266,7 @@ Rectangle {
             spacing: 4
             cacheBuffer: 960
             model: root.rows
-            boundsBehavior: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? Flickable.DragAndOvershootBounds : Flickable.StopAtBounds
+            boundsBehavior: Flickable.StopAtBounds
             rebound: Transition { NumberAnimation { properties: "x,y"; duration: 420; easing.type: Easing.OutQuint } }
             Component.onCompleted: ScrollPhysics.installOverscrollFilter(queueList)
             ScrollBar.vertical: OverlayScrollBar {
@@ -412,7 +412,6 @@ Rectangle {
                     enabled: !qRow.isDivider
                     hoverEnabled: true
                     acceptedButtons: Qt.LeftButton | Qt.RightButton
-                    pressAndHoldInterval: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? 400 : 800
                     cursorShape: qRow.isDragging ? Qt.ClosedHandCursor
                                : qRow.isUpNext ? Qt.PointingHandCursor
                                : Qt.OpenHandCursor
@@ -424,10 +423,9 @@ Rectangle {
                     onPressed: function(mouse) {
                         pressY = mouse.y
                         dragged = false
-                        // Mouse drags move the row; touch drags keep scrolling the list.
-                        canDrag = Qt.platform.os !== "ios" && Qt.platform.os !== "android"
-                            && mouse.button === Qt.LeftButton && !queueReorder.active
-                            && (mouse.source === undefined || mouse.source === Qt.MouseEventNotSynthesized)
+                        // Mouse drags move the row; touch drags keep scrolling the list (0 == Qt::MouseEventNotSynthesized).
+                        canDrag = mouse.button === Qt.LeftButton && !queueReorder.active
+                            && (mouse.source === undefined || mouse.source === 0)
                         preventStealing = canDrag
                     }
                     onPositionChanged: function(mouse) {
@@ -451,9 +449,17 @@ Rectangle {
                         else if (qRow.isUpNext)
                             player.playQueueIndex(qRow.modelData.index)
                     }
-                    onPressAndHold: function(mouse) {
-                        if (!dragged) {
-                            qRow.openMenu(qMouse, mouse.x, mouse.y)
+                }
+
+                TapHandler {
+                    enabled: !qRow.isDivider
+                    acceptedDevices: PointerDevice.TouchScreen
+                    gesturePolicy: TapHandler.DragThreshold
+                    grabPermissions: PointerHandler.ApprovesTakeOverByAnything
+                    longPressThreshold: 0.5
+                    onLongPressed: {
+                        if (!qMouse.dragged) {
+                            qRow.openMenu(qMouse, point.position.x, point.position.y)
                         }
                     }
                 }

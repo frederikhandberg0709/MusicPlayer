@@ -29,8 +29,7 @@ Dialog {
         { keys: "Ctrl/Cmd + 1..4", desc: qsTr("Switch Library / Playlists / Search / Settings") },
         { keys: "Ctrl/Cmd + ,", desc: qsTr("Open Settings") },
         { keys: "Ctrl/Cmd + Shift + T", desc: qsTr("Cycle Dark / Light / OLED Black theme") },
-        { keys: "Esc", desc: qsTr("Close full-screen player or Queue panel") },
-        { keys: qsTr("Mobile Swipe"), desc: qsTr("Swipe mini-player left/right to skip, pull up for full player") }
+        { keys: "Esc", desc: qsTr("Close full-screen player or Queue panel") }
     ]
 
     ListView {
@@ -39,7 +38,7 @@ Dialog {
         clip: true
         spacing: 6
         model: root.shortcutsList
-        boundsBehavior: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? Flickable.DragAndOvershootBounds : Flickable.StopAtBounds
+        boundsBehavior: Flickable.StopAtBounds
         rebound: Transition { NumberAnimation { properties: "x,y"; duration: 420; easing.type: Easing.OutQuint } }
         Component.onCompleted: ScrollPhysics.installOverscrollFilter(shortcutsListView)
         ScrollBar.vertical: OverlayScrollBar {

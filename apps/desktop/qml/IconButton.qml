@@ -137,7 +137,7 @@ Item {
     }
 
     Loader {
-        active: root.tooltip.length > 0 && Qt.platform.os !== "ios" && Qt.platform.os !== "android"
+        active: root.tooltip.length > 0
         sourceComponent: PillToolTip {
             target: root
             theme: root.theme

@@ -260,7 +260,7 @@ Item {
             clip: true
             contentWidth: width
             contentHeight: resultsCol.implicitHeight + 16
-            boundsBehavior: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? Flickable.DragAndOvershootBounds : Flickable.StopAtBounds
+            boundsBehavior: Flickable.StopAtBounds
             rebound: Transition { NumberAnimation { properties: "x,y"; duration: 420; easing.type: Easing.OutQuint } }
             Component.onCompleted: ScrollPhysics.installOverscrollFilter(resultsFlick)
             ScrollBar.vertical: OverlayScrollBar {
@@ -561,7 +561,6 @@ Item {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                pressAndHoldInterval: (Qt.platform.os === "ios" || Qt.platform.os === "android") ? 400 : 800
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: function(mouse) {
                                     if (mouse.button === Qt.RightButton) {
@@ -570,8 +569,15 @@ Item {
                                         root.playSearchSongAt(searchSongRow.index)
                                     }
                                 }
-                                onPressAndHold: function(mouse) {
-                                    root.openSongContextMenu(searchSongRow.index, modelData, sMouse, mouse.x, mouse.y)
+                            }
+
+                            TapHandler {
+                                acceptedDevices: PointerDevice.TouchScreen
+                                gesturePolicy: TapHandler.DragThreshold
+                                grabPermissions: PointerHandler.ApprovesTakeOverByAnything
+                                longPressThreshold: 0.5
+                                onLongPressed: {
+                                    root.openSongContextMenu(searchSongRow.index, modelData, sMouse, point.position.x, point.position.y)
                                 }
                             }
 
