@@ -16,6 +16,9 @@ Item {
 
     property string selectedPlaylistId: ""
     property var selectedPlaylistTracks: []
+    readonly property var activePlaylist: selectedPlaylistObj()
+    // Compact only: the list is one screen and a playlist opens as a second one.
+    property bool detailOpen: false
 
     signal requestRefreshPlaylists()
     signal requestImportM3u()
@@ -123,15 +126,14 @@ Item {
                 font.family: "monospace"
             }
 
-            ToolButton {
+            IconButton {
                 id: menuButton
                 visible: trackRow.compact
-                text: "⋯"
-                implicitWidth: 36
-                implicitHeight: 36
-                font.pixelSize: 16
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("More options for %1").arg(trackRow.track.title)
+                theme: trackRow.theme
+                size: 34
+                iconSize: 17
+                icon: "more"
+                tooltip: qsTr("More options for %1").arg(trackRow.track.title)
                 onClicked: trackRow.menuRequested(menuButton)
             }
         }
@@ -174,6 +176,16 @@ Item {
     function selectPlaylist(playlistId) {
         selectedPlaylistId = playlistId
         refreshSelectedTracks()
+    }
+
+    // Select a playlist and (on compact) push its screen.
+    function openPlaylist(playlistId) {
+        selectPlaylist(playlistId)
+        detailOpen = true
+    }
+
+    function showList() {
+        detailOpen = false
     }
 
     onPlaylistsModelChanged: refreshSelectedTracks()
@@ -354,10 +366,10 @@ Item {
             var trimmed = newPlaylistNameField.text.trim()
             if (trimmed.length > 0) {
                 var newId = player.createPlaylist(trimmed)
-                if (newId && newId.length > 0) {
-                    root.selectedPlaylistId = newId
-                }
+                // Refresh first so the new id resolves when it's selected.
                 root.requestRefreshPlaylists()
+                if (newId && newId.length > 0)
+                    root.openPlaylist(newId)
             }
         }
 
@@ -427,6 +439,7 @@ Item {
             if (root.selectedPlaylistId.length > 0) {
                 player.deletePlaylist(root.selectedPlaylistId)
                 root.selectedPlaylistId = ""
+                root.detailOpen = false
                 root.requestRefreshPlaylists()
             }
         }
@@ -559,61 +572,117 @@ Item {
         }
     }
 
-    // Adaptive split layout (row on desktop, column on compact mobile)
-    GridLayout {
-        anchors.fill: parent
-        columns: root.isCompact ? 1 : 2
-        columnSpacing: 16
-        rowSpacing: 12
+    Menu {
+        id: playlistActionsMenu
+        popupType: Popup.Native
 
-        // Playlist sidebar/list
+        MenuItem {
+            text: qsTr("Rename...")
+            onTriggered: renameDialog.open()
+        }
+
+        MenuItem {
+            text: qsTr("Export M3U8...")
+            onTriggered: {
+                var pl = root.selectedPlaylistObj()
+                if (pl)
+                    root.requestExportM3u(pl.id, pl.name)
+            }
+        }
+
+        MenuSeparator {}
+
+        MenuItem {
+            text: qsTr("Delete...")
+            onTriggered: deleteDialog.open()
+        }
+    }
+
+    // Desktop: list and playlist side by side. Compact: two screens, the
+    // playlist sliding in over the list.
+    Item {
+        id: panes
+        anchors.fill: parent
+        clip: root.isCompact
+
+        readonly property int listWidth: 260
+        readonly property int gap: 16
+
+        // Playlist list
         Rectangle {
-            Layout.preferredWidth: root.isCompact ? -1 : 260
-            Layout.fillWidth: root.isCompact
-            Layout.preferredHeight: root.isCompact ? 190 : -1
-            Layout.fillHeight: !root.isCompact
+            id: listPane
+            width: root.isCompact ? panes.width : panes.listWidth
+            height: panes.height
+            x: root.isCompact && root.detailOpen ? -panes.width * 0.25 : 0
+            opacity: root.isCompact && root.detailOpen ? 0 : 1
+            visible: opacity > 0
+            Behavior on x {
+                enabled: root.isCompact
+                NumberAnimation { duration: 300; easing.type: Easing.OutQuart }
+            }
+            Behavior on opacity {
+                enabled: root.isCompact
+                NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
+            }
+
             radius: 10
-            color: root.theme.bgSurface
-            border.color: root.theme.borderSubtle
-            border.width: 1
+            color: root.isCompact ? "transparent" : root.theme.bgSurface
+            border.color: root.isCompact ? "transparent" : root.theme.borderSubtle
+            border.width: root.isCompact ? 0 : 1
 
             ColumnLayout {
                 anchors.fill: parent
-                anchors.margins: 12
-                spacing: 8
+                anchors.margins: root.isCompact ? 0 : 12
+                spacing: 10
 
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 6
 
                     Label {
-                        text: qsTr("Playlists (%1)").arg(root.playlistsModel.length)
+                        text: qsTr("Playlists")
                         color: root.theme.textPrimary
                         font.pixelSize: 14
                         font.weight: Font.DemiBold
-                        Layout.fillWidth: true
                     }
 
-                    Button {
-                        text: qsTr("+ New")
-                        highlighted: true
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("Create new virtual playlist")
+                    Label {
+                        visible: root.playlistsModel.length > 0
+                        text: root.playlistsModel.length
+                        color: root.theme.textMuted
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                        font.features: { "tnum": 1 }
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    IconButton {
+                        theme: root.theme
+                        tonal: true
+                        size: 32
+                        iconSize: 15
+                        icon: "import"
+                        tooltip: qsTr("Import .m3u / .m3u8 playlist")
+                        onClicked: root.requestImportM3u()
+                    }
+
+                    IconButton {
+                        theme: root.theme
+                        tonal: true
+                        size: 32
+                        iconSize: 15
+                        icon: "plus"
+                        text: qsTr("New")
+                        tooltip: qsTr("Create new playlist")
                         onClicked: createDialog.open()
                     }
-                }
-
-                Button {
-                    Layout.fillWidth: true
-                    text: qsTr("Import .m3u / .m3u8...")
-                    Accessible.role: Accessible.Button
-                    Accessible.name: qsTr("Import M3U or M3U8 playlist file")
-                    onClicked: root.requestImportM3u()
                 }
 
                 Label {
                     visible: root.playlistsModel.length === 0
                     Layout.fillWidth: true
+                    Layout.topMargin: 8
                     text: qsTr("No playlists yet. Create one or import an M3U/M3U8 playlist.")
                     color: root.theme.textSecondary
                     font.pixelSize: 12
@@ -626,7 +695,7 @@ Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
-                    spacing: 4
+                    spacing: root.isCompact ? 6 : 4
                     model: root.playlistsModel
                     boundsBehavior: Flickable.StopAtBounds
                     Component.onCompleted: ScrollPhysics.installOverscrollFilter(playlistsList)
@@ -637,15 +706,21 @@ Item {
                     }
 
                     delegate: Rectangle {
+                        id: plRow
                         required property var modelData
                         width: ListView.view.width
-                        height: 52
-                        radius: 8
-                        readonly property bool isSelected: modelData.id === root.selectedPlaylistId
+                        height: root.isCompact ? 64 : 52
+                        radius: root.isCompact ? 10 : 8
+                        // Selection only means something when the playlist is shown beside the list.
+                        readonly property bool isSelected: !root.isCompact && modelData.id === root.selectedPlaylistId
                         readonly property bool isContextTarget: playlistContextMenu.opened && playlistContextMenu.contextPlaylist && playlistContextMenu.contextPlaylist.id === modelData.id
-                        color: isSelected ? root.theme.bgRowSelected : ((plMouse.containsMouse || isContextTarget) ? root.theme.bgRowHover : root.theme.bgSurfaceAlt)
+                        color: isSelected ? root.theme.bgRowSelected
+                             : plMouse.pressed ? root.theme.bgPressed
+                             : (plMouse.containsMouse || isContextTarget) ? root.theme.bgRowHover
+                             : root.theme.bgSurfaceAlt
                         border.color: (isSelected || isContextTarget) ? root.theme.borderAccent : "transparent"
                         border.width: 1
+                        Behavior on color { ColorAnimation { duration: 120 } }
 
                         Accessible.role: Accessible.ListItem
                         Accessible.name: qsTr("Playlist %1, %2 tracks").arg(modelData.name).arg(modelData.trackCount)
@@ -658,46 +733,75 @@ Item {
                             cursorShape: Qt.PointingHandCursor
                             onClicked: function(mouse) {
                                 if (mouse.button === Qt.RightButton) {
-                                    root.openPlaylistContextMenu(modelData, plMouse, mouse.x, mouse.y)
+                                    root.openPlaylistContextMenu(plRow.modelData, plMouse, mouse.x, mouse.y)
                                 } else {
-                                    root.selectPlaylist(modelData.id)
+                                    root.openPlaylist(plRow.modelData.id)
                                 }
                             }
                             onPressAndHold: function(mouse) {
-                                root.openPlaylistContextMenu(modelData, plMouse, mouse.x, mouse.y)
+                                root.openPlaylistContextMenu(plRow.modelData, plMouse, mouse.x, mouse.y)
                             }
                         }
 
-                        ColumnLayout {
+                        RowLayout {
                             anchors.fill: parent
-                            anchors.leftMargin: 10
+                            anchors.leftMargin: root.isCompact ? 10 : 8
                             anchors.rightMargin: 10
-                            anchors.topMargin: 6
-                            anchors.bottomMargin: 6
-                            spacing: 2
+                            spacing: 12
 
-                            Label {
-                                Layout.fillWidth: true
-                                text: modelData.name
-                                color: isSelected ? root.theme.textAccent : root.theme.textPrimary
-                                font.pixelSize: 13
-                                font.weight: Font.DemiBold
-                                elide: Text.ElideRight
+                            Rectangle {
+                                readonly property int tileSize: root.isCompact ? 44 : 36
+                                Layout.preferredWidth: tileSize
+                                Layout.preferredHeight: tileSize
+                                radius: 8
+                                color: root.theme.bgChip
+                                border.color: root.theme.borderGlass
+                                border.width: 1
+
+                                Glyph {
+                                    anchors.centerIn: parent
+                                    width: root.isCompact ? 20 : 17
+                                    height: width
+                                    name: "playlists"
+                                    color: plRow.isSelected ? root.theme.accentBright : root.theme.textSecondary
+                                }
                             }
 
-                            Label {
+                            ColumnLayout {
                                 Layout.fillWidth: true
-                                text: modelData.missingCount > 0
-                                      ? qsTr("%1 tracks • %2 • %3 missing")
-                                            .arg(modelData.trackCount)
-                                            .arg(root.formatTimeFn(modelData.totalDurationSecs))
-                                            .arg(modelData.missingCount)
-                                      : qsTr("%1 tracks • %2")
-                                            .arg(modelData.trackCount)
-                                            .arg(root.formatTimeFn(modelData.totalDurationSecs))
-                                color: modelData.missingCount > 0 ? root.theme.warningText : root.theme.textSecondary
-                                font.pixelSize: 11
-                                elide: Text.ElideRight
+                                spacing: 2
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: plRow.modelData.name
+                                    color: plRow.isSelected ? root.theme.textAccent : root.theme.textPrimary
+                                    font.pixelSize: root.isCompact ? 14 : 13
+                                    font.weight: Font.DemiBold
+                                    elide: Text.ElideRight
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: plRow.modelData.missingCount > 0
+                                          ? qsTr("%1 tracks • %2 • %3 missing")
+                                                .arg(plRow.modelData.trackCount)
+                                                .arg(root.formatTimeFn(plRow.modelData.totalDurationSecs))
+                                                .arg(plRow.modelData.missingCount)
+                                          : qsTr("%1 tracks • %2")
+                                                .arg(plRow.modelData.trackCount)
+                                                .arg(root.formatTimeFn(plRow.modelData.totalDurationSecs))
+                                    color: plRow.modelData.missingCount > 0 ? root.theme.warningText : root.theme.textSecondary
+                                    font.pixelSize: 11
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            Glyph {
+                                visible: root.isCompact
+                                Layout.preferredWidth: 16
+                                Layout.preferredHeight: 16
+                                name: "chevron-right"
+                                color: root.theme.textMuted
                             }
                         }
                     }
@@ -705,20 +809,26 @@ Item {
             }
         }
 
-        // Selected playlist detail & drag-and-drop track list
+        // Selected playlist: tracks, actions and drag-to-reorder list
         Rectangle {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            radius: 10
-            color: root.theme.bgSurface
-            border.color: root.theme.borderSubtle
-            border.width: 1
+            id: detailPane
+            width: root.isCompact ? panes.width : Math.max(0, panes.width - panes.listWidth - panes.gap)
+            height: panes.height
+            x: root.isCompact ? (root.detailOpen ? 0 : panes.width) : panes.listWidth + panes.gap
+            visible: !root.isCompact || root.detailOpen || detailSlide.running
+            Behavior on x {
+                enabled: root.isCompact
+                NumberAnimation { id: detailSlide; duration: 300; easing.type: Easing.OutQuart }
+            }
 
-            readonly property var activePlaylist: root.selectedPlaylistObj()
+            radius: 10
+            color: root.isCompact ? "transparent" : root.theme.bgSurface
+            border.color: root.isCompact ? "transparent" : root.theme.borderSubtle
+            border.width: root.isCompact ? 0 : 1
 
             // Empty state when no playlist selected
             ColumnLayout {
-                visible: !parent.activePlaylist
+                visible: !root.activePlaylist
                 anchors.centerIn: parent
                 width: Math.min(parent.width - 48, 420)
                 spacing: 10
@@ -760,84 +870,99 @@ Item {
 
             // Active playlist content
             ColumnLayout {
-                visible: parent.activePlaylist !== null
+                visible: root.activePlaylist !== null
                 anchors.fill: parent
-                anchors.margins: 14
-                spacing: 10
+                anchors.margins: root.isCompact ? 0 : 14
+                spacing: 12
 
-                RowLayout {
+                BackButton {
+                    visible: root.isCompact
+                    theme: root.theme
+                    text: qsTr("Playlists")
+                    onClicked: root.showList()
+                }
+
+                ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 10
+                    spacing: 2
 
-                    ColumnLayout {
+                    Label {
                         Layout.fillWidth: true
-                        spacing: 2
+                        text: root.activePlaylist ? root.activePlaylist.name : ""
+                        color: root.theme.textPrimary
+                        font.pixelSize: root.isCompact ? 22 : 20
+                        font.weight: Font.Bold
+                        font.letterSpacing: -0.3
+                        elide: Text.ElideRight
+                        Accessible.role: Accessible.Heading
+                    }
 
-                        Label {
-                            Layout.fillWidth: true
-                            text: parent.parent.parent.activePlaylist ? parent.parent.parent.activePlaylist.name : ""
-                            color: root.theme.textPrimary
-                            font.pixelSize: 20
-                            font.weight: Font.DemiBold
-                            elide: Text.ElideRight
+                    Label {
+                        Layout.fillWidth: true
+                        text: {
+                            var pl = root.activePlaylist
+                            if (!pl) return ""
+                            var base = qsTr("%1 tracks • %2").arg(pl.trackCount).arg(root.formatTimeFn(pl.totalDurationSecs))
+                            return root.isCompact ? base : qsTr("%1 • Drag rows to reorder").arg(base)
                         }
-
-                        Label {
-                            Layout.fillWidth: true
-                            text: {
-                                var pl = parent.parent.parent.activePlaylist
-                                if (!pl) return ""
-                                return qsTr("%1 tracks • %2 • Drag rows to reorder")
-                                    .arg(pl.trackCount)
-                                    .arg(root.formatTimeFn(pl.totalDurationSecs))
-                            }
-                            color: root.theme.textSecondary
-                            font.pixelSize: 12
-                        }
+                        color: root.theme.textSecondary
+                        font.pixelSize: 12
+                        elide: Text.ElideRight
                     }
                 }
 
-                Flow {
+                // Primary actions up front; the rest live in the ⋯ menu.
+                RowLayout {
                     Layout.fillWidth: true
                     spacing: 8
 
-                    Button {
-                        text: qsTr("Play All")
-                        highlighted: true
+                    IconButton {
+                        theme: root.theme
+                        primary: true
+                        size: 38
+                        iconSize: 15
+                        icon: "play"
+                        text: qsTr("Play")
+                        tooltip: qsTr("Play playlist")
                         enabled: root.selectedPlaylistTracks.length > 0
                         onClicked: player.playPlaylist(root.selectedPlaylistId, 0, false)
                     }
 
-                    Button {
-                        text: qsTr("Shuffle Play")
+                    IconButton {
+                        theme: root.theme
+                        tonal: true
+                        size: 38
+                        iconSize: 15
+                        icon: "shuffle"
+                        text: qsTr("Shuffle")
+                        tooltip: qsTr("Shuffle play playlist")
                         enabled: root.selectedPlaylistTracks.length > 0
                         onClicked: player.playPlaylist(root.selectedPlaylistId, -1, true)
                     }
 
-                    Button {
-                        text: qsTr("+ Add Songs")
+                    IconButton {
+                        theme: root.theme
+                        tonal: true
+                        size: 38
+                        iconSize: 16
+                        icon: "plus"
+                        text: root.isCompact ? "" : qsTr("Add Songs")
+                        tooltip: qsTr("Add songs to playlist")
                         enabled: root.songsModel.length > 0
                         onClicked: addSongsDialog.open()
                     }
 
-                    Button {
-                        text: qsTr("Rename")
-                        onClicked: renameDialog.open()
-                    }
+                    Item { Layout.fillWidth: true }
 
-                    Button {
-                        text: qsTr("Export M3U8...")
-                        onClicked: {
-                            var pl = root.selectedPlaylistObj()
-                            if (pl) {
-                                root.requestExportM3u(pl.id, pl.name)
-                            }
-                        }
-                    }
-
-                    Button {
-                        text: qsTr("Delete")
-                        onClicked: deleteDialog.open()
+                    IconButton {
+                        id: playlistMoreButton
+                        theme: root.theme
+                        tonal: true
+                        size: 38
+                        iconSize: 17
+                        icon: "more"
+                        tooltip: qsTr("More playlist actions")
+                        onClicked: playlistActionsMenu.popup(playlistMoreButton, 0, playlistMoreButton.height + 4)
                     }
                 }
 
@@ -845,10 +970,15 @@ Item {
                     visible: root.selectedPlaylistTracks.length === 0
                     Layout.fillWidth: true
                     Layout.topMargin: 16
-                    text: qsTr("This playlist is empty. Use \"+ Add Songs\" above or right-click any track in Library or Search to add it.")
+                    text: qsTr("This playlist is empty. Tap + to add songs, or right-click any track in Library or Search to add it.")
                     color: root.theme.textSecondary
                     font.pixelSize: 13
                     wrapMode: Text.Wrap
+                }
+
+                Item {
+                    visible: root.selectedPlaylistTracks.length === 0
+                    Layout.fillHeight: true
                 }
 
                 // Rows reorder by dragging them: the row lifts off the list, follows the

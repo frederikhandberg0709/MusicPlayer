@@ -72,6 +72,7 @@ Item {
         case "chevron-down": return "M6 9l6 6 6-6" // chevron-down
         case "chevron-left": return "M15 18l-6-6 6-6" // chevron-left
         case "chevron-right": return "M9 18l6-6-6-6" // chevron-right
+        case "import": return "M12 15V3 M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5" // download
         case "plus": return "M5 12h14 M12 5v14" // plus
         case "check": return "M20 6 9 17l-5-5" // check
         case "alert": return "M21.73 18l-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3 M12 9v4 M12 17h.01" // triangle-alert

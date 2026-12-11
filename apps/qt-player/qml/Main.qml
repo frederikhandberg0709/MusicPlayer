@@ -70,12 +70,14 @@ ApplicationWindow {
     ]
     readonly property int settingsTab: 3
 
-    // Nav-bar / sidebar tap. Tapping Settings while already on it pops back
-    // to the settings list (from the Equalizer sub-page).
+    // Nav-bar / sidebar tap. Tapping the current tab again pops its sub-screen
+    // (Settings → Equalizer, Playlists → playlist).
     function selectTab(index) {
         window.showFullScreenPlayer = false
         if (index === window.settingsTab && window.activeTab === window.settingsTab)
             settingsView.page = ""
+        if (index === 1 && window.activeTab === 1)
+            playlistsView.showList()
         window.activeTab = index
     }
     function openSettings() {
@@ -278,7 +280,7 @@ ApplicationWindow {
             window.refreshPlaylistsModel()
             if (newId && newId.length > 0) {
                 window.activeTab = 1
-                playlistsView.selectPlaylist(newId)
+                playlistsView.openPlaylist(newId)
             }
         }
     }
@@ -1422,7 +1424,7 @@ ApplicationWindow {
                         }
                         onOpenPlaylist: function(playlistId) {
                             window.activeTab = 1
-                            playlistsView.selectPlaylist(playlistId)
+                            playlistsView.openPlaylist(playlistId)
                         }
                         onRequestAddTrackToPlaylist: function(trackId, trackTitle) {
                             window.openAddTrackToPlaylistDialog(trackId, trackTitle)

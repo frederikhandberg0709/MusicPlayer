@@ -491,54 +491,10 @@ Item {
             Layout.fillWidth: true
             spacing: 10
 
-            // Back to the settings list
-            Rectangle {
-                id: backButton
-                implicitWidth: backRow.implicitWidth + 20
-                implicitHeight: 32
-                radius: height / 2
-                color: backMouse.pressed ? root.theme.bgPressed
-                     : (backMouse.containsMouse ? root.theme.bgHover : root.theme.bgChip)
-                border.color: backButton.activeFocus ? root.theme.focusRing : root.theme.borderGlass
-                border.width: backButton.activeFocus ? 2 : 1
-                activeFocusOnTab: true
-                Behavior on color { ColorAnimation { duration: 120 } }
-
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("Back to Settings")
-                Accessible.onPressAction: root.page = ""
-                Keys.onSpacePressed: root.page = ""
-                Keys.onReturnPressed: root.page = ""
-
-                Row {
-                    id: backRow
-                    anchors.centerIn: parent
-                    spacing: 4
-
-                    Glyph {
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 16
-                        height: 16
-                        name: "chevron-left"
-                        color: root.theme.textSecondary
-                    }
-
-                    Label {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("Settings")
-                        color: root.theme.textSecondary
-                        font.pixelSize: 13
-                        font.weight: Font.Medium
-                    }
-                }
-
-                MouseArea {
-                    id: backMouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.page = ""
-                }
+            BackButton {
+                theme: root.theme
+                text: qsTr("Settings")
+                onClicked: root.page = ""
             }
 
             Label {

@@ -52,6 +52,7 @@ ICONS = {
     "chevron-left": "chevron-left",
     "chevron-right": "chevron-right",
     "plus": "plus",
+    "import": "download",
     "check": "check",
     "alert": "triangle-alert",
     "gauge": "gauge",

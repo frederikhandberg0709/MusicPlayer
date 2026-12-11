@@ -40,6 +40,7 @@ fn main() {
             .qml_file("qml/FullScreenPlayer.qml")
             .qml_file("qml/ShortcutsDialog.qml")
             .qml_file("qml/SettingsView.qml")
+            .qml_file("qml/BackButton.qml")
             .qml_file("qml/PlaylistsView.qml")
             .qml_file("qml/SearchView.qml")
             .qml_file("qml/QueuePanel.qml")
