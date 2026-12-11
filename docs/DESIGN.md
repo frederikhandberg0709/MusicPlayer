@@ -41,7 +41,7 @@ All colors live in `ThemePalette.qml`. Never hardcode a color in a view — add 
 
 - **Accent gradient:** `theme.accent` → `theme.accentAlt`. Use for the Play button, active progress, the selected tab, and the slider fill.
 - **Accents follow the cover art.** `music_core::extract_artwork_accents` picks the cover's dominant vivid color and a second distinct hue (`player.artworkAccent` / `artworkAccentAlt`). `ThemePalette` re-tints every accent token (`accent*`, `textAccent`, `borderAccent`, `focusRing`, `navSelected`, waveform, badges) with those hues, solving lightness so each token keeps its default luminance, which keeps white-on-accent contrast for any hue. The seeds animate over 700 ms between songs. No artwork or a grayscale cover falls back to electric violet → hot pink. New accent tokens should go through `tintA()` / `tintB()` so they follow the cover too, and a `Canvas` that paints with them must repaint on the token's change signal.
-- **Text:** `textPrimary` for titles, `textSecondary` for metadata, `textMuted` for numbers, hints and column headers.
+- **Text:** `textPrimary` for titles, `textSecondary` for metadata, `textMuted` for numbers, hints and column headers. `textSecondary`, `textMuted` and the `border*` hairlines are translucent white (dark/OLED) or translucent ink (light), not solid greys, so they keep contrast over the cover-tinted backdrop. Don't replace them with opaque greys.
 - **Surfaces:** prefer transparent rows with a `bgHover` highlight over striped or bordered tables.
 - Themes: `dark` (default, deep ink), `light`, `oled-black`. Check all three.
 

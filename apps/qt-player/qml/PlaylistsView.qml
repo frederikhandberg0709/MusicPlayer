@@ -19,6 +19,9 @@ Item {
     readonly property var activePlaylist: selectedPlaylistObj()
     // Compact only: the list is one screen and a playlist opens as a second one.
     property bool detailOpen: false
+    // List and playlist sit side by side only when both fit; otherwise (compact window,
+    // or a desktop window squeezed by the queue panel) they stack as two screens.
+    readonly property bool stacked: isCompact || width < 600
 
     // Window items the sheets blur behind themselves
     property Item sheetBackdropItem: null
@@ -193,6 +196,9 @@ Item {
     }
 
     onPlaylistsModelChanged: refreshSelectedTracks()
+    // Narrowing into the stacked layout (e.g. opening the queue) keeps the playlist
+    // that was on screen instead of jumping back to the list.
+    onStackedChanged: if (stacked) detailOpen = activePlaylist !== null
     onSelectedPlaylistIdChanged: refreshSelectedTracks()
 
     function openPlaylistContextMenu(playlistObj, sourceItem, x, y) {
@@ -461,7 +467,7 @@ Item {
     Item {
         id: panes
         anchors.fill: parent
-        clip: root.isCompact
+        clip: root.stacked
 
         readonly property int listWidth: 260
         readonly property int gap: 16
@@ -469,28 +475,28 @@ Item {
         // Playlist list
         Rectangle {
             id: listPane
-            width: root.isCompact ? panes.width : panes.listWidth
+            width: root.stacked ? panes.width : panes.listWidth
             height: panes.height
-            x: root.isCompact && root.detailOpen ? -panes.width * 0.25 : 0
-            opacity: root.isCompact && root.detailOpen ? 0 : 1
+            x: root.stacked && root.detailOpen ? -panes.width * 0.25 : 0
+            opacity: root.stacked && root.detailOpen ? 0 : 1
             visible: opacity > 0
             Behavior on x {
-                enabled: root.isCompact
+                enabled: root.stacked
                 NumberAnimation { duration: 300; easing.type: Easing.OutQuart }
             }
             Behavior on opacity {
-                enabled: root.isCompact
+                enabled: root.stacked
                 NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
             }
 
             radius: 10
-            color: root.isCompact ? "transparent" : root.theme.bgPanel
-            border.color: root.isCompact ? "transparent" : root.theme.borderGlass
-            border.width: root.isCompact ? 0 : 1
+            color: root.stacked ? "transparent" : root.theme.bgPanel
+            border.color: root.stacked ? "transparent" : root.theme.borderGlass
+            border.width: root.stacked ? 0 : 1
 
             ColumnLayout {
                 anchors.fill: parent
-                anchors.margins: root.isCompact ? 0 : 12
+                anchors.margins: root.stacked ? 0 : 12
                 spacing: 10
 
                 RowLayout {
@@ -553,7 +559,7 @@ Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
-                    spacing: root.isCompact ? 6 : 4
+                    spacing: root.stacked ? 6 : 4
                     model: root.playlistsModel
                     boundsBehavior: Flickable.StopAtBounds
                     Component.onCompleted: ScrollPhysics.installOverscrollFilter(playlistsList)
@@ -567,10 +573,10 @@ Item {
                         id: plRow
                         required property var modelData
                         width: ListView.view.width
-                        height: root.isCompact ? 64 : 52
-                        radius: root.isCompact ? 10 : 8
+                        height: root.stacked ? 64 : 52
+                        radius: root.stacked ? 10 : 8
                         // Selection only means something when the playlist is shown beside the list.
-                        readonly property bool isSelected: !root.isCompact && modelData.id === root.selectedPlaylistId
+                        readonly property bool isSelected: !root.stacked && modelData.id === root.selectedPlaylistId
                         readonly property bool isContextTarget: playlistContextMenu.opened && playlistContextMenu.contextPlaylist && playlistContextMenu.contextPlaylist.id === modelData.id
                         color: isSelected ? root.theme.navSelected
                              : plMouse.pressed ? root.theme.bgPressed
@@ -603,12 +609,12 @@ Item {
 
                         RowLayout {
                             anchors.fill: parent
-                            anchors.leftMargin: root.isCompact ? 10 : 8
+                            anchors.leftMargin: root.stacked ? 10 : 8
                             anchors.rightMargin: 10
                             spacing: 12
 
                             Rectangle {
-                                readonly property int tileSize: root.isCompact ? 44 : 36
+                                readonly property int tileSize: root.stacked ? 44 : 36
                                 Layout.preferredWidth: tileSize
                                 Layout.preferredHeight: tileSize
                                 radius: 8
@@ -620,7 +626,7 @@ Item {
 
                                 Glyph {
                                     anchors.centerIn: parent
-                                    width: root.isCompact ? 20 : 17
+                                    width: root.stacked ? 20 : 17
                                     height: width
                                     name: "playlists"
                                     color: root.theme.textAccent
@@ -635,7 +641,7 @@ Item {
                                     Layout.fillWidth: true
                                     text: plRow.modelData.name
                                     color: plRow.isSelected ? root.theme.textAccent : root.theme.textPrimary
-                                    font.pixelSize: root.isCompact ? 14 : 13
+                                    font.pixelSize: root.stacked ? 14 : 13
                                     font.weight: Font.DemiBold
                                     elide: Text.ElideRight
                                 }
@@ -657,7 +663,7 @@ Item {
                             }
 
                             Glyph {
-                                visible: root.isCompact
+                                visible: root.stacked
                                 Layout.preferredWidth: 16
                                 Layout.preferredHeight: 16
                                 name: "chevron-right"
@@ -672,19 +678,20 @@ Item {
         // Selected playlist: tracks, actions and drag-to-reorder list
         Rectangle {
             id: detailPane
-            width: root.isCompact ? panes.width : Math.max(0, panes.width - panes.listWidth - panes.gap)
+            width: root.stacked ? panes.width : Math.max(0, panes.width - panes.listWidth - panes.gap)
             height: panes.height
-            x: root.isCompact ? (root.detailOpen ? 0 : panes.width) : panes.listWidth + panes.gap
-            visible: !root.isCompact || root.detailOpen || detailSlide.running
+            x: root.stacked ? (root.detailOpen ? 0 : panes.width) : panes.listWidth + panes.gap
+            visible: !root.stacked || root.detailOpen || detailSlide.running
             Behavior on x {
-                enabled: root.isCompact
+                enabled: root.stacked
                 NumberAnimation { id: detailSlide; duration: 300; easing.type: Easing.OutQuart }
             }
 
             radius: 10
-            color: root.isCompact ? "transparent" : root.theme.bgPanel
-            border.color: root.isCompact ? "transparent" : root.theme.borderGlass
-            border.width: root.isCompact ? 0 : 1
+            clip: true
+            color: root.stacked ? "transparent" : root.theme.bgPanel
+            border.color: root.stacked ? "transparent" : root.theme.borderGlass
+            border.width: root.stacked ? 0 : 1
 
             // Empty state when no playlist selected
             ColumnLayout {
@@ -732,11 +739,11 @@ Item {
             ColumnLayout {
                 visible: root.activePlaylist !== null
                 anchors.fill: parent
-                anchors.margins: root.isCompact ? 0 : 14
+                anchors.margins: root.stacked ? 0 : 14
                 spacing: 12
 
                 BackButton {
-                    visible: root.isCompact
+                    visible: root.stacked
                     theme: root.theme
                     text: qsTr("Playlists")
                     onClicked: root.showList()
@@ -750,7 +757,7 @@ Item {
                         Layout.fillWidth: true
                         text: root.activePlaylist ? root.activePlaylist.name : ""
                         color: root.theme.textPrimary
-                        font.pixelSize: root.isCompact ? 22 : 20
+                        font.pixelSize: root.stacked ? 22 : 20
                         font.weight: Font.Bold
                         font.letterSpacing: -0.3
                         elide: Text.ElideRight
@@ -763,7 +770,7 @@ Item {
                             var pl = root.activePlaylist
                             if (!pl) return ""
                             var base = qsTr("%1 tracks • %2").arg(pl.trackCount).arg(root.formatTimeFn(pl.totalDurationSecs))
-                            return root.isCompact ? base : qsTr("%1 • Drag rows to reorder").arg(base)
+                            return root.stacked ? base : qsTr("%1 • Drag rows to reorder").arg(base)
                         }
                         color: root.theme.textSecondary
                         font.pixelSize: 12
@@ -806,7 +813,7 @@ Item {
                         size: 38
                         iconSize: 16
                         icon: "plus"
-                        text: root.isCompact ? "" : qsTr("Add Songs")
+                        text: root.stacked || detailPane.width < 440 ? "" : qsTr("Add Songs")
                         tooltip: qsTr("Add songs to playlist")
                         enabled: root.songsModel.length > 0
                         onClicked: addSongsSheet.open()
@@ -938,7 +945,7 @@ Item {
                             visible: !rowContainer.isDragging
                             theme: root.theme
                             formatTimeFn: root.formatTimeFn
-                            compact: root.isCompact
+                            compact: root.stacked
                             track: rowContainer.modelData
                             number: rowContainer.index + 1 + rowContainer.slotShift
                             isCurrent: rowContainer.isCurrent
@@ -960,7 +967,7 @@ Item {
                         z: 100
                         theme: root.theme
                         formatTimeFn: root.formatTimeFn
-                        compact: root.isCompact
+                        compact: root.stacked
                         track: dragTrack
                         number: trackReorder.to + 1
                         isCurrent: !!dragTrack.absolutePath && !dragTrack.missing && player.currentFilePath === dragTrack.absolutePath

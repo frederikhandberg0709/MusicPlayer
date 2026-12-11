@@ -96,15 +96,20 @@ QtObject {
     readonly property real backdropOpacity: isLight ? 0.30 : (isOled ? 0.16 : 0.42)
 
     // Borders & hairlines
-    readonly property color borderSubtle: isLight ? "#DEDAEA" : (isOled ? "#1A1A24" : "#22222F")
-    readonly property color borderStrong: isLight ? "#B9B3CC" : (isOled ? "#2C2C3A" : "#34344A")
+    // Hairlines are translucent ink/white so they sit on the ambient backdrop instead of
+    // drawing a navy/grey stripe across a colorful cover tint.
+    readonly property color borderSubtle: isLight ? "#1C17142B" : (isOled ? "#1AFFFFFF" : "#18FFFFFF")
+    readonly property color borderStrong: isLight ? "#4717142B" : "#2CFFFFFF"
     readonly property color borderAccent: tintA(isLight ? "#7C3AED" : (isOled ? "#A78BFA" : "#8B5CF6"))
     readonly property color borderGlass: isLight ? "#1A0F0A2A" : "#14FFFFFF"
 
     // Typography
     readonly property color textPrimary: isLight ? "#17142B" : (isOled ? "#FFFFFF" : "#F5F4FA")
-    readonly property color textSecondary: isLight ? "#565170" : (isOled ? "#A6A3B8" : "#A3A1B8")
-    readonly property color textMuted: isLight ? "#79749A" : (isOled ? "#74718A" : "#6F6C88")
+    // Secondary/muted text is the primary ink at reduced opacity rather than a solid grey: over
+    // the cover-tinted backdrop a fixed grey can land at the same luminance as the tint (grey on
+    // orange), while translucent white/ink always stays lighter/darker than what is behind it.
+    readonly property color textSecondary: isLight ? "#B817142B" : "#A8FFFFFF"
+    readonly property color textMuted: isLight ? "#8C17142B" : "#78FFFFFF"
     readonly property color textAccent: tintA(isLight ? "#6D28D9" : "#C4B5FD")
     readonly property color textOnAccent: "#FFFFFF"
 
@@ -120,7 +125,7 @@ QtObject {
     readonly property color badgeLosslessBg: withAlpha(accent, isLight ? 0.10 : 0.12)
     readonly property color badgeLosslessText: textAccent
     readonly property color badgeFormatBg: isLight ? "#0F0F0A2A" : "#12FFFFFF"
-    readonly property color badgeFormatText: isLight ? "#565170" : "#A3A1B8"
+    readonly property color badgeFormatText: textSecondary
 
     // Status banners
     readonly property color errorBg: isLight ? "#FEF2F2" : (isOled ? "#26080E" : "#3B1820")

@@ -38,6 +38,9 @@ ApplicationWindow {
     readonly property var themeRef: theme
 
     readonly property bool isCompact: width < 720
+    // The queue docks as a right sidebar only when the content beside it keeps a usable
+    // width (sidebar 264 + queue 320 + ~720 content); narrower windows get an overlay.
+    readonly property bool queueDocked: width >= 1320
     readonly property bool useNativeMenuBar: Qt.platform.os === "osx"
     property int activeTab: 0
     property int librarySubTab: 0 // 0 = Songs, 1 = Albums, 2 = Artists
@@ -1453,7 +1456,7 @@ ApplicationWindow {
 
             // Interactive Playback Queue side panel (desktop multi-pane right sidebar)
             QueuePanel {
-                visible: window.showQueuePanel && !window.isCompact
+                visible: window.showQueuePanel && window.queueDocked
                 Layout.preferredWidth: 320
                 Layout.fillHeight: true
                 player: player
@@ -1837,21 +1840,95 @@ ApplicationWindow {
         onOpenEqualizerRequested: window.openEqualizer()
     }
 
-    // Compact / mobile overlay drawer for interactive Playback Queue
+    // Overlay drawer for the Playback Queue on windows too slim to dock it
     Drawer {
         id: compactQueueDrawer
         edge: Qt.RightEdge
         width: Math.min(window.width * 0.9, 340)
         height: window.height
-        visible: window.isCompact && window.showQueuePanel
+        visible: !window.queueDocked && window.showQueuePanel
+        // Edge swipes open it on touch screens only; on desktop the edge belongs to the scroll bars
+        dragMargin: window.isCompact ? Qt.styleHints.startDragDistance : 0
         onClosed: {
-            if (window.isCompact) {
+            if (!window.queueDocked) {
                 window.showQueuePanel = false
+            }
+        }
+
+        // Dim the page beside the drawer so the overlay reads as a separate layer
+        Overlay.modal: Rectangle {
+            color: theme.modalScrim
+        }
+
+        // Frosted glass: a blurred copy of the page right under the drawer, tinted so
+        // the content behind shows through only faintly.
+        background: Item {
+            id: queueDrawerGlass
+
+            RectangularShadow {
+                anchors.fill: parent
+                blur: 40
+                offset.x: -6
+                color: theme.modalShadow
+            }
+
+            Item {
+                anchors.fill: parent
+                clip: true
+
+                Item {
+                    id: queueDrawerSnapshot
+                    anchors.fill: parent
+                    visible: false
+
+                    Rectangle {
+                        anchors.fill: parent
+                        color: theme.bgWindow
+                    }
+                    // Window background (ambient artwork backdrop), cropped to the drawer
+                    ShaderEffectSource {
+                        anchors.fill: parent
+                        sourceItem: compactQueueDrawer.visible ? window.background : null
+                        live: compactQueueDrawer.visible
+                        sourceRect: Qt.rect(compactQueueDrawer.x, compactQueueDrawer.y,
+                                            queueDrawerGlass.width, queueDrawerGlass.height)
+                        // Half resolution: the blur hides the detail and this keeps it cheap.
+                        textureSize: Qt.size(Math.max(1, width / 2), Math.max(1, height / 2))
+                    }
+                    // Page content, cropped to the drawer
+                    ShaderEffectSource {
+                        anchors.fill: parent
+                        sourceItem: compactQueueDrawer.visible ? window.contentItem : null
+                        live: compactQueueDrawer.visible
+                        sourceRect: Qt.rect(compactQueueDrawer.x - window.contentItem.x,
+                                            compactQueueDrawer.y - window.contentItem.y,
+                                            queueDrawerGlass.width, queueDrawerGlass.height)
+                        textureSize: Qt.size(Math.max(1, width / 2), Math.max(1, height / 2))
+                    }
+                }
+
+                MultiEffect {
+                    anchors.fill: parent
+                    source: queueDrawerSnapshot
+                    autoPaddingEnabled: false
+                    blurEnabled: true
+                    blur: 1.0
+                    blurMax: 48
+                    blurMultiplier: 0.8
+                    saturation: 0.15
+                }
+
+                Rectangle {
+                    anchors.fill: parent
+                    color: theme.bgGlassSidebar
+                }
             }
         }
 
         QueuePanel {
             anchors.fill: parent
+            // The drawer's frosted background shows through
+            color: "transparent"
             player: player
             theme: theme
             queueState: window.queueState
