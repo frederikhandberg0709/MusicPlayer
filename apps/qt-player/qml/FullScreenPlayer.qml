@@ -11,6 +11,7 @@ Rectangle {
 
     required property var player
     required property var theme
+    property var queueState: ({})
     required property var waveformPeaks
     required property var formatTimeFn
     required property var formatAudioSpecFn
@@ -22,6 +23,9 @@ Rectangle {
     property real glowStrength: 0.6
     readonly property real glowGain: glowStrength / 0.6
 
+    // Apple Music / iOS convention: swipe left = next track, swipe right = previous track.
+    property bool swipeLeftForNext: true
+
     signal closeRequested()
     signal openQueueRequested()
     signal openEqualizerRequested()
@@ -29,27 +33,187 @@ Rectangle {
     signal volumeMoved(real value)
 
     property real dragDismissY: 0.0
+    property bool dismissing: false
+    property bool instantClose: false
     // While closed: how far the mini player's swipe-up has pulled this up from the bottom edge.
     property real pullUpDistance: 0.0
 
     readonly property bool wide: width >= 820 && width > height * 1.15
     readonly property string artUrl: player.currentArtworkUrl || ""
 
+    // ── Track data for the three-card artwork carousel ──
+    readonly property var currentInfo: player.hasTrack
+        ? ({
+            id: player.currentTrackId,
+            title: player.currentTitle,
+            artist: player.currentArtist,
+            artworkUrl: player.currentArtworkUrl
+        })
+        : null
+    readonly property var previousInfo: queueState && queueState.previous ? queueState.previous : null
+    readonly property var nextInfo: {
+        if (!queueState) return null
+        if (queueState.upNext && queueState.upNext.length > 0) return queueState.upNext[0]
+        if (queueState.upcoming && queueState.upcoming.length > 0) return queueState.upcoming[0]
+        return null
+    }
+    readonly property bool hasNext: nextInfo !== null || player.canGoNext
+    readonly property bool hasPrevious: previousInfo !== null
+
+    property var cardRoles: ["prev", "cur", "next"]
+    property var cardInfos: [null, null, null]
+    property bool swipeSettling: false
+    property real swipeX: 0.0
+    readonly property int nextSide: swipeLeftForNext ? 1 : -1
+    readonly property real artPageWidth: Math.max(1, root.wide ? content.artSize + 40 : root.width)
+    readonly property real dismissThreshold: Math.min(140, Math.max(80, height * 0.2))
+
+    function infoFor(role) {
+        if (role === "cur") return currentInfo
+        if (role === "next") return nextInfo
+        return previousInfo
+    }
+
+    function syncCards() {
+        if (swipeSettling) return
+        var infos = []
+        for (var i = 0; i < cardRoles.length; i++)
+            infos.push(infoFor(cardRoles[i]))
+        cardInfos = infos
+    }
+
+    onCurrentInfoChanged: syncCards()
+    onPreviousInfoChanged: syncCards()
+    onNextInfoChanged: syncCards()
+    Component.onCompleted: syncCards()
+
+    onOpenChanged: {
+        if (open) {
+            dismissAnim.stop()
+            dismissing = false
+            instantClose = false
+            dragDismissY = 0
+            swipeAnim.stop()
+            swipeSettling = false
+            swipeX = 0
+            syncCards()
+        }
+    }
+
+    function slotOf(role) {
+        if (role === "cur") return 0
+        return role === "next" ? nextSide : -nextSide
+    }
+
+    function rubberBand(offset, dimension) {
+        var d = Math.max(1, dimension)
+        var mag = (1.0 - 1.0 / (Math.abs(offset) * 0.55 / d + 1.0)) * d
+        return offset < 0 ? -mag : mag
+    }
+
+    function directionFor(dx) {
+        if (dx === 0) return ""
+        return (dx < 0) === (nextSide > 0) ? "next" : "prev"
+    }
+
+    function canGo(direction) {
+        return direction === "next" ? hasNext : direction === "prev" ? hasPrevious : false
+    }
+
+    function settleSwipeTo(target, velocity, action) {
+        var distance = Math.abs(target - swipeX)
+        var speed = Math.abs(velocity)
+        var towards = (target - swipeX) * velocity > 0
+        var ms = towards && speed > 1 ? 3000 * distance / speed : 300
+        swipeAnim.stop()
+        swipeAnim.pendingAction = action
+        swipeAnim.from = swipeX
+        swipeAnim.to = target
+        swipeAnim.duration = Math.max(160, Math.min(340, ms))
+        swipeSettling = true
+        swipeAnim.start()
+    }
+
+    function finishSwipeSettle() {
+        var action = swipeAnim.pendingAction
+        swipeAnim.pendingAction = ""
+        if (action === "next" || action === "prev") {
+            var other = action === "next" ? "prev" : "next"
+            var roles = []
+            for (var i = 0; i < cardRoles.length; i++) {
+                var r = cardRoles[i]
+                roles.push(r === action ? "cur" : r === "cur" ? other : action)
+            }
+            cardRoles = roles
+            swipeX = 0
+            if (action === "next")
+                player.nextTrack()
+            else
+                player.skipToPreviousTrack()
+        }
+        swipeSettling = false
+        syncCards()
+    }
+
+    function settleDismissTo(target, velocity, shouldClose) {
+        var distance = Math.abs(target - dragDismissY)
+        var speed = Math.abs(velocity)
+        var towards = (target - dragDismissY) * velocity > 0
+        var ms = towards && speed > 1 ? 3000 * distance / speed : 240
+        dismissAnim.stop()
+        dismissAnim.willClose = shouldClose
+        dismissAnim.from = dragDismissY
+        dismissAnim.to = target
+        dismissAnim.duration = Math.max(140, Math.min(300, ms))
+        dismissing = true
+        dismissAnim.start()
+    }
+
+    function finishDismissSettle() {
+        var shouldClose = dismissAnim.willClose
+        dismissAnim.willClose = false
+        dismissing = false
+        if (shouldClose) {
+            instantClose = true
+            closeRequested()
+            dragDismissY = 0
+            instantClose = false
+        }
+    }
+
+    NumberAnimation {
+        id: swipeAnim
+        target: root
+        property: "swipeX"
+        easing.type: Easing.OutCubic
+        property string pendingAction: ""
+        onRunningChanged: if (!running && root.swipeSettling) root.finishSwipeSettle()
+    }
+
+    NumberAnimation {
+        id: dismissAnim
+        target: root
+        property: "dragDismissY"
+        easing.type: Easing.OutCubic
+        property bool willClose: false
+        onRunningChanged: if (!running && root.dismissing) root.finishDismissSettle()
+    }
+
     color: root.theme.bgWindow
     clip: true
     // 0 = fully open, 1 = tucked below the window. Animating this (rather than `y`) keeps the
     // player from sliding down across the window at startup while the window gets its size.
     property real slide: open ? 0.0 : 1.0
-    Behavior on slide { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
-    Behavior on dragDismissY {
-        enabled: !dismissDragArea.pressed
+    Behavior on slide {
+        enabled: !root.instantClose
         NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
     }
 
     visible: open || slide < 0.999 || pullUpDistance > 0.5
     // The min() lets the open slide take over from a pull-up without a jump.
-    y: dragDismissY + Math.min(slide * (parent ? parent.height : 1000),
-                               (parent ? parent.height : 1000) - pullUpDistance)
+    y: Math.min(parent ? parent.height : 1000,
+                dragDismissY + Math.min(slide * (parent ? parent.height : 1000),
+                                        (parent ? parent.height : 1000) - pullUpDistance))
     z: 50
 
     Accessible.role: Accessible.Dialog
@@ -108,9 +272,242 @@ Rectangle {
         }
     }
 
-    // Capture background clicks so the list underneath doesn't receive stray taps
+    // Full-surface gesture layer sitting behind buttons/scrubbers/sliders:
+    // - Swipe down anywhere non-interactive to dismiss the full-screen player.
+    // - Swipe left/right anywhere non-interactive (or two-finger trackpad scroll) to skip tracks.
     MouseArea {
+        id: gestureArea
         anchors.fill: parent
+        hoverEnabled: true
+        preventStealing: true
+
+        property real startX: 0
+        property real startY: 0
+        property real baseSwipeX: 0
+        property real baseDismissY: 0
+        property string axis: "" // "", "x", "y", or "none"
+        property var samples: []
+
+        // Trackpad wheel gesture state
+        property string wheelAxis: "" // "", "x", or "y"
+        property real wheelRawX: 0
+        property real wheelRawY: 0
+        property bool wheelLocked: false
+
+        function scenePos(mx, my) {
+            return root.parent ? gestureArea.mapToItem(root.parent, mx, my) : Qt.point(mx, my)
+        }
+
+        function addSample(px, py) {
+            var now = Date.now()
+            var s = samples
+            s.push({ t: now, x: px, y: py })
+            while (s.length > 2 && now - s[0].t > 100)
+                s.shift()
+            samples = s
+        }
+
+        function velocity() {
+            if (samples.length < 2) return { x: 0, y: 0 }
+            var a = samples[0]
+            var b = samples[samples.length - 1]
+            var dt = (b.t - a.t) / 1000
+            if (dt <= 0) return { x: 0, y: 0 }
+            return { x: (b.x - a.x) / dt, y: (b.y - a.y) / dt }
+        }
+
+        function horizontalOffset(dx) {
+            var raw = baseSwipeX + dx
+            if (root.canGo(root.directionFor(raw)))
+                return Math.max(-root.artPageWidth, Math.min(root.artPageWidth, raw))
+            return root.rubberBand(raw, root.artPageWidth)
+        }
+
+        onPressed: function(mouse) {
+            if (!root.open) return
+            if (swipeAnim.running)
+                swipeAnim.complete()
+            if (dismissAnim.running) {
+                dismissAnim.stop()
+                root.dismissing = false
+                dismissAnim.willClose = false
+            }
+            var pt = scenePos(mouse.x, mouse.y)
+            startX = pt.x
+            startY = pt.y
+            baseSwipeX = root.swipeX
+            baseDismissY = root.dragDismissY
+            axis = ""
+            samples = []
+            addSample(pt.x, pt.y)
+        }
+
+        onPositionChanged: function(mouse) {
+            if (!pressed || !root.open) return
+            var pt = scenePos(mouse.x, mouse.y)
+            addSample(pt.x, pt.y)
+            var dx = pt.x - startX
+            var dy = pt.y - startY
+
+            if (axis === "") {
+                var slop = (Qt.styleHints && Qt.styleHints.startDragDistance)
+                    ? Qt.styleHints.startDragDistance
+                    : 10
+                if (Math.abs(dx) < slop && Math.abs(dy) < slop) return
+                if (Math.abs(dx) >= Math.abs(dy)) axis = "x"
+                else axis = dy > 0 ? "y" : "none"
+                startX = pt.x
+                startY = pt.y
+                dx = 0
+                dy = 0
+            }
+
+            if (axis === "x") {
+                root.swipeX = horizontalOffset(dx)
+            } else if (axis === "y") {
+                root.dragDismissY = Math.max(0, baseDismissY + dy)
+            }
+        }
+
+        onReleased: function(mouse) {
+            if (!root.open) {
+                axis = ""
+                return
+            }
+            var pt = scenePos(mouse.x, mouse.y)
+            addSample(pt.x, pt.y)
+            var v = velocity()
+
+            if (axis === "x") {
+                root.swipeX = horizontalOffset(pt.x - startX)
+                var offset = root.swipeX
+                var dir = root.directionFor(offset)
+                var flung = Math.abs(v.x) > 350 && v.x * offset > 0
+                if (root.canGo(dir) && (Math.abs(offset) > root.artPageWidth * 0.25 || flung)) {
+                    var target = offset < 0 ? -root.artPageWidth : root.artPageWidth
+                    root.settleSwipeTo(target, v.x, dir)
+                } else {
+                    root.settleSwipeTo(0, v.x, "")
+                }
+            } else if (axis === "y") {
+                root.dragDismissY = Math.max(0, baseDismissY + (pt.y - startY))
+                var shouldDismiss = root.dragDismissY > root.dismissThreshold
+                    || (v.y > 500 && root.dragDismissY > 24)
+                if (shouldDismiss) {
+                    var targetY = root.parent ? root.parent.height : root.height
+                    root.settleDismissTo(targetY, v.y, true)
+                } else {
+                    root.settleDismissTo(0, v.y, false)
+                }
+            }
+
+            axis = ""
+        }
+
+        onCanceled: {
+            if (axis === "x")
+                root.settleSwipeTo(0, 0, "")
+            else if (axis === "y")
+                root.settleDismissTo(0, 0, false)
+            axis = ""
+        }
+
+        onWheel: function(wheel) {
+            if (pressed || !root.open) {
+                wheel.accepted = false
+                return
+            }
+            var dx = wheel.pixelDelta.x !== 0 ? wheel.pixelDelta.x : wheel.angleDelta.x / 4
+            var dy = wheel.pixelDelta.y !== 0 ? wheel.pixelDelta.y : wheel.angleDelta.y / 4
+
+            if (wheel.phase === Qt.ScrollBegin) {
+                wheelLocked = false
+                wheelAxis = ""
+                wheelRawX = 0
+                wheelRawY = 0
+            }
+            if (wheel.phase === Qt.ScrollEnd) {
+                wheelIdle.stop()
+                var wasLocked = wheelLocked
+                var prevAxis = wheelAxis
+                wheelLocked = false
+                wheelAxis = ""
+                wheelRawX = 0
+                wheelRawY = 0
+                if (!wasLocked) {
+                    if (prevAxis === "x" && root.swipeX !== 0)
+                        root.settleSwipeTo(0, 0, "")
+                    else if (prevAxis === "y" && root.dragDismissY !== 0)
+                        root.settleDismissTo(0, 0, false)
+                }
+                return
+            }
+            if (dx === 0 && dy === 0) return
+
+            wheelIdle.restart()
+            if (wheelLocked) return
+
+            if (wheelAxis === "") {
+                if (Math.abs(dx) >= Math.abs(dy)) {
+                    wheelAxis = "x"
+                    if (swipeAnim.running)
+                        swipeAnim.complete()
+                } else if (dy > 0) {
+                    wheelAxis = "y"
+                    if (dismissAnim.running) {
+                        dismissAnim.stop()
+                        root.dismissing = false
+                        dismissAnim.willClose = false
+                    }
+                } else {
+                    return
+                }
+            }
+
+            if (wheelAxis === "x") {
+                // Direct Qt wheel delta matches Flickable and macOS natural scrolling:
+                // two fingers left -> negative delta -> carousel moves left (next).
+                wheelRawX += dx
+                baseSwipeX = 0
+                root.swipeX = horizontalOffset(wheelRawX)
+
+                var dir = root.directionFor(root.swipeX)
+                if (root.canGo(dir) && Math.abs(root.swipeX) > root.artPageWidth * 0.25) {
+                    wheelLocked = true
+                    wheelRawX = 0
+                    var target = root.swipeX < 0 ? -root.artPageWidth : root.artPageWidth
+                    root.settleSwipeTo(target, root.swipeX < 0 ? -1500 : 1500, dir)
+                }
+            } else if (wheelAxis === "y") {
+                wheelRawY = Math.max(0, wheelRawY + dy)
+                root.dragDismissY = wheelRawY
+                if (root.dragDismissY > root.dismissThreshold) {
+                    wheelLocked = true
+                    wheelRawY = 0
+                    var targetY = root.parent ? root.parent.height : root.height
+                    root.settleDismissTo(targetY, 1200, true)
+                }
+            }
+        }
+
+        Timer {
+            id: wheelIdle
+            interval: 160
+            onTriggered: {
+                var wasLocked = gestureArea.wheelLocked
+                var prevAxis = gestureArea.wheelAxis
+                gestureArea.wheelLocked = false
+                gestureArea.wheelAxis = ""
+                gestureArea.wheelRawX = 0
+                gestureArea.wheelRawY = 0
+                if (!wasLocked && !gestureArea.pressed) {
+                    if (prevAxis === "x" && root.swipeX !== 0)
+                        root.settleSwipeTo(0, 0, "")
+                    else if (prevAxis === "y" && root.dragDismissY !== 0)
+                        root.settleDismissTo(0, 0, false)
+                }
+            }
+        }
     }
 
     // ── Header: minimize · audio format · theme ──
@@ -124,37 +521,17 @@ Rectangle {
         anchors.topMargin: 6
         height: 58
 
-        // Pull-down to dismiss
-        MouseArea {
-            id: dismissDragArea
-            anchors.fill: parent
-            hoverEnabled: true
-            property real startY: 0
-            onPressed: function(mouse) {
-                startY = mouse.y
-                root.dragDismissY = 0
-            }
-            onPositionChanged: function(mouse) {
-                if (pressed)
-                    root.dragDismissY = Math.max(0, mouse.y - startY)
-            }
-            onReleased: {
-                var dismiss = root.dragDismissY > 90
-                root.dragDismissY = 0
-                if (dismiss)
-                    root.closeRequested()
-            }
-            onCanceled: root.dragDismissY = 0
-        }
-
         Rectangle {
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.top: parent.top
-            width: dismissDragArea.pressed ? 48 : 36
+            readonly property bool draggingDown: (gestureArea.pressed && gestureArea.axis === "y")
+                || root.dragDismissY > 1
+            readonly property bool headerHover: gestureArea.containsMouse && gestureArea.mouseY < 64
+            width: draggingDown ? 48 : 36
             height: 4
             radius: 2
             color: root.theme.textMuted
-            opacity: dismissDragArea.pressed ? 0.9 : (dismissDragArea.containsMouse ? 0.6 : 0.35)
+            opacity: draggingDown ? 0.9 : (headerHover ? 0.6 : 0.35)
             Behavior on width { NumberAnimation { duration: 160; easing.type: Easing.OutBack } }
             Behavior on opacity { NumberAnimation { duration: 120 } }
         }
@@ -235,8 +612,9 @@ Rectangle {
         // Wide: art + info centered as one group. Narrow: art fills the space above the info.
         readonly property real groupX: root.wide ? (width - (artSize + gap + infoWidth)) / 2 : 0
 
+        // Ambient glow behind the centered cover; dips subtly mid-swipe and blooms on settle.
         Item {
-            id: artCard
+            id: artGlowFrame
             width: content.artSize
             height: width
             visible: width >= 80
@@ -245,7 +623,6 @@ Rectangle {
                ? (content.height - height) / 2
                : Math.max(0, (content.height - info.implicitHeight - content.gap - height) / 2)
 
-            // Playful breath: the cover settles back a little while paused.
             scale: root.player.playing || !root.player.hasTrack ? 1.0 : 0.9
             Behavior on scale { NumberAnimation { duration: 520; easing.type: Easing.OutBack; easing.overshoot: 1.4 } }
 
@@ -292,17 +669,56 @@ Rectangle {
                 blurMultiplier: 1.2 + root.glowStrength
                 saturation: 0.75
                 brightness: 0.16 * Math.min(1.6, root.glowGain)
-                opacity: Math.min(1.0, root.glowGain * (root.player.playing ? 0.9 : 0.55))
-                Behavior on opacity { NumberAnimation { duration: 600; easing.type: Easing.OutCubic } }
+                readonly property real swipeDip: 1.0 - 0.55 * Math.min(1.0, Math.abs(root.swipeX) / root.artPageWidth)
+                opacity: Math.min(1.0, root.glowGain * (root.player.playing ? 0.9 : 0.55)) * swipeDip
+                Behavior on opacity { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
             }
+        }
 
-            ArtworkImage {
-                anchors.fill: parent
-                theme: root.theme
-                source: root.artUrl
-                radius: root.theme.radiusLg
-                sourceSize: 1024
-                fadeDuration: 500
+        // Three-card artwork carousel: current cover plus previous/next covers sliding in on swipe.
+        Item {
+            id: artCarousel
+            visible: content.artSize >= 80
+            x: root.wide ? content.groupX - 20 : -content.anchors.leftMargin
+            y: artGlowFrame.y - 20
+            width: root.wide ? content.artSize + 40 : root.width
+            height: content.artSize + 40
+            clip: Math.abs(root.swipeX) > 0.5
+
+            readonly property real restX: artGlowFrame.x - x
+            readonly property real restY: artGlowFrame.y - y
+
+            Repeater {
+                model: 3
+
+                delegate: Item {
+                    id: coverSlide
+                    required property int index
+                    readonly property string role: root.cardRoles[index]
+                    readonly property var info: root.cardInfos[index]
+                    readonly property bool isCurrent: role === "cur"
+
+                    width: content.artSize
+                    height: width
+                    x: artCarousel.restX + root.slotOf(role) * root.artPageWidth + root.swipeX
+                    y: artCarousel.restY
+                    // At rest only the current cover is shown; neighbour cards appear as you swipe.
+                    visible: isCurrent || (Math.abs(root.swipeX) > 0.5 && info !== null
+                        && x > -width && x < artCarousel.width)
+
+                    // Playful breath: the cover settles back a little while paused.
+                    scale: root.player.playing || !root.player.hasTrack ? 1.0 : 0.9
+                    Behavior on scale { NumberAnimation { duration: 520; easing.type: Easing.OutBack; easing.overshoot: 1.4 } }
+
+                    ArtworkImage {
+                        anchors.fill: parent
+                        theme: root.theme
+                        source: coverSlide.info && coverSlide.info.artworkUrl ? coverSlide.info.artworkUrl : ""
+                        radius: root.theme.radiusLg
+                        sourceSize: 1024
+                        fadeDuration: root.swipeSettling ? 0 : 500
+                    }
+                }
             }
         }
 
@@ -313,39 +729,47 @@ Rectangle {
             y: root.wide ? (content.height - implicitHeight) / 2 : content.height - implicitHeight
             spacing: 0
 
-            // Title, artist, album
-            Label {
+            // Title, artist, album (subtle parallax + fade while swiping between tracks)
+            ColumnLayout {
                 Layout.fillWidth: true
-                horizontalAlignment: Text.AlignHCenter
-                text: root.player.hasTrack ? root.player.currentTitle : qsTr("Nothing playing")
-                color: root.theme.textPrimary
-                font.pixelSize: root.wide ? 28 : 22
-                font.weight: Font.Bold
-                wrapMode: Text.Wrap
-                maximumLineCount: 2
-                elide: Text.ElideRight
-            }
+                spacing: 0
+                readonly property real swipeProgress: Math.min(1.0, Math.abs(root.swipeX) / root.artPageWidth)
+                opacity: 1.0 - swipeProgress * 0.55
+                transform: Translate { x: root.swipeX * 0.18 }
 
-            Label {
-                Layout.fillWidth: true
-                Layout.topMargin: 6
-                horizontalAlignment: Text.AlignHCenter
-                text: root.player.hasTrack ? root.player.currentArtist : qsTr("Pick a song and let it glow.")
-                color: root.player.hasTrack ? root.theme.textSecondary : root.theme.textMuted
-                font.pixelSize: root.wide ? 17 : 15
-                font.weight: Font.Medium
-                elide: Text.ElideRight
-            }
+                Label {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    text: root.player.hasTrack ? root.player.currentTitle : qsTr("Nothing playing")
+                    color: root.theme.textPrimary
+                    font.pixelSize: root.wide ? 28 : 22
+                    font.weight: Font.Bold
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
+                }
 
-            Label {
-                Layout.fillWidth: true
-                Layout.topMargin: 3
-                visible: root.player.hasTrack && root.player.currentAlbum.length > 0
-                horizontalAlignment: Text.AlignHCenter
-                text: root.player.currentAlbum
-                color: root.theme.textMuted
-                font.pixelSize: 13
-                elide: Text.ElideRight
+                Label {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 6
+                    horizontalAlignment: Text.AlignHCenter
+                    text: root.player.hasTrack ? root.player.currentArtist : qsTr("Pick a song and let it glow.")
+                    color: root.player.hasTrack ? root.theme.textSecondary : root.theme.textMuted
+                    font.pixelSize: root.wide ? 17 : 15
+                    font.weight: Font.Medium
+                    elide: Text.ElideRight
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 3
+                    visible: root.player.hasTrack && root.player.currentAlbum.length > 0
+                    horizontalAlignment: Text.AlignHCenter
+                    text: root.player.currentAlbum
+                    color: root.theme.textMuted
+                    font.pixelSize: 13
+                    elide: Text.ElideRight
+                }
             }
 
             // Waveform scrubber with timestamps

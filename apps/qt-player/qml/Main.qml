@@ -1837,6 +1837,7 @@ ApplicationWindow {
         pullUpDistance: mobileMiniPlayer.visible ? mobileMiniPlayer.pullUpDistance : 0
         player: player
         theme: theme
+        queueState: window.queueState
         waveformPeaks: window.waveformPeaks
         formatTimeFn: window.formatTime
         formatAudioSpecFn: window.formatAudioSpec
