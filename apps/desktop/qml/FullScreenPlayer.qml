@@ -892,8 +892,10 @@ Rectangle {
         ColumnLayout {
             id: info
             width: content.infoWidth
-            x: root.wide ? content.groupX + content.artSize + content.gap : (content.width - width) / 2
-            y: root.wide ? (content.height - implicitHeight) / 2 : content.height - implicitHeight
+            // Whole pixels: the scrolling labels render through a layer, which would blur
+            // the text if it landed between pixels.
+            x: Math.round(root.wide ? content.groupX + content.artSize + content.gap : (content.width - width) / 2)
+            y: Math.round(root.wide ? (content.height - implicitHeight) / 2 : content.height - implicitHeight)
             spacing: 0
 
             // Title, artist, album carousel — locked 1:1 to each cover during horizontal swipes
@@ -907,7 +909,7 @@ Rectangle {
                 // Keep the layout height driven by the active track's text block (no jump mid-swipe).
                 property real activeHeight: 68
                 Layout.preferredHeight: activeHeight
-                // A title wrapping onto more or fewer lines resizes the cover; ease it.
+                // Eases the odd height change (e.g. a track without an album line).
                 Behavior on activeHeight { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
                 // Clip to the right column in wide mode; in narrow mode let text travel edge-to-edge with its cover.
                 clip: root.wide && Math.abs(root.swipeX) > 0.5
@@ -925,7 +927,7 @@ Rectangle {
 
                         width: titleCarousel.width
                         x: root.slotOf(role) * titleCarousel.pageStep + titleCarousel.slideOffset
-                        y: (titleCarousel.height - implicitHeight) / 2
+                        y: Math.round((titleCarousel.height - implicitHeight) / 2)
                         spacing: 0
                         visible: isCurrent || (Math.abs(root.swipeX) > 0.5 && info !== null)
 
@@ -942,44 +944,47 @@ Rectangle {
                                 titleCarousel.activeHeight = implicitHeight
                         }
 
-                        Label {
+                        // One line each; text too long to fit glides sideways between soft edges.
+                        readonly property bool marqueeActive: root.open && isCurrent
+
+                        MarqueeLabel {
                             Layout.fillWidth: true
-                            horizontalAlignment: Text.AlignHCenter
+                            running: titleSlide.marqueeActive
+                            fadeWidth: root.wide ? 32 : 26
+                            gap: root.wide ? 72 : 56
                             text: titleSlide.info
                                 ? titleSlide.info.title
                                 : (titleSlide.isCurrent ? qsTr("Nothing playing") : "")
                             color: root.theme.textPrimary
                             font.pixelSize: root.wide ? 28 : 22
                             font.weight: Font.Bold
-                            wrapMode: Text.Wrap
-                            maximumLineCount: 2
-                            elide: Text.ElideRight
                         }
 
-                        Label {
+                        MarqueeLabel {
                             Layout.fillWidth: true
                             Layout.topMargin: 6
-                            horizontalAlignment: Text.AlignHCenter
+                            running: titleSlide.marqueeActive
+                            fadeWidth: 22
                             text: titleSlide.info
                                 ? titleSlide.info.artist
                                 : (titleSlide.isCurrent ? qsTr("Pick a song and let it glow.") : "")
                             color: titleSlide.info ? root.theme.textSecondary : root.theme.textMuted
                             font.pixelSize: root.wide ? 17 : 15
                             font.weight: Font.Medium
-                            elide: Text.ElideRight
                         }
 
-                        Label {
+                        MarqueeLabel {
                             Layout.fillWidth: true
                             Layout.topMargin: 3
                             visible: titleSlide.info !== null
                                 && titleSlide.info.album !== undefined
                                 && titleSlide.info.album.length > 0
-                            horizontalAlignment: Text.AlignHCenter
+                            running: titleSlide.marqueeActive
+                            fadeWidth: 20
+                            gap: 48
                             text: titleSlide.info && titleSlide.info.album ? titleSlide.info.album : ""
                             color: root.theme.textMuted
                             font.pixelSize: 13
-                            elide: Text.ElideRight
                         }
                     }
                 }

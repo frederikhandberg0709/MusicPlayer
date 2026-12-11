@@ -54,7 +54,8 @@ fn main() {
             .qml_file("qml/PlaylistNameSheet.qml")
             .qml_file("qml/AddSongsSheet.qml")
             .qml_file("qml/ListReorder.qml")
-            .qml_file("qml/ActionMenu.qml"),
+            .qml_file("qml/ActionMenu.qml")
+            .qml_file("qml/MarqueeLabel.qml"),
     )
     .qt_module("Quick")
     .include_dir("src")
