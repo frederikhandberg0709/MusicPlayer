@@ -12,6 +12,9 @@ FocusScope {
     property bool interactive: true
     property bool loading: false
     property bool compact: false
+    // Bars ahead of the playhead and the hover preview; override over colorful backdrops.
+    property color unplayedColor: theme.waveformUnplayed
+    property color hoverColor: theme.waveformHover
 
     signal seekRequested(real targetSecs)
 
@@ -197,6 +200,8 @@ FocusScope {
     onHoveringChanged: waveCanvas.requestPaint()
     onHoverRatioChanged: waveCanvas.requestPaint()
     onLoadingChanged: waveCanvas.requestPaint()
+    onUnplayedColorChanged: waveCanvas.requestPaint()
+    onHoverColorChanged: waveCanvas.requestPaint()
 
     Connections {
         target: root.theme
@@ -255,10 +260,10 @@ FocusScope {
             var trackY = centerY - trackH * 0.5
             if (flat > 0.001) {
                 ctx.globalAlpha = flat
-                ctx.fillStyle = root.theme.waveformUnplayed
+                ctx.fillStyle = root.unplayedColor
                 ctx.fillRect(0, trackY, w, trackH)
                 if (showHover) {
-                    ctx.fillStyle = root.theme.waveformHover
+                    ctx.fillStyle = root.hoverColor
                     ctx.globalAlpha = flat * 0.35
                     ctx.fillRect(0, trackY, w * root.hoverRatio, trackH)
                     ctx.globalAlpha = flat
@@ -291,9 +296,9 @@ FocusScope {
                     if (barRatio <= root.liveRatio) {
                         ctx.fillStyle = playedFill
                     } else if (showHover && barRatio <= root.hoverRatio) {
-                        ctx.fillStyle = root.theme.waveformHover
+                        ctx.fillStyle = root.hoverColor
                     } else {
-                        ctx.fillStyle = root.theme.waveformUnplayed
+                        ctx.fillStyle = root.unplayedColor
                     }
 
                     ctx.fillRect(x, y, barW, barH)

@@ -10,6 +10,8 @@ Row {
     required property real volume
     // Length of the slider rail; stretch it where there is room (full-screen player).
     property real sliderWidth: 104
+    // Unfilled part of the rail; override over colorful backdrops.
+    property color railColor: theme.waveformUnplayed
 
     signal volumeMoved(real value)
     signal muteToggled()
@@ -50,7 +52,7 @@ Row {
             width: parent.width
             height: 4
             radius: 2
-            color: root.theme.waveformUnplayed
+            color: root.railColor
 
             Rectangle {
                 width: Math.max(height, parent.width * root.shownValue)

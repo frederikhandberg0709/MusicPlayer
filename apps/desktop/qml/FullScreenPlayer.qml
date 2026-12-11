@@ -11,6 +11,11 @@ Rectangle {
 
     required property var player
     required property var theme
+    // Unfilled tracks (waveform, volume rail) sit on the blurred cover, so they take its
+    // color through translucency instead of an opaque gray. Light mode washes the backdrop
+    // out to near-white, where white would vanish, so it uses black instead.
+    readonly property color overlayTrackColor: theme.isLight ? Qt.rgba(0, 0, 0, 0.16) : Qt.rgba(1, 1, 1, 0.22)
+    readonly property color overlayHoverColor: theme.isLight ? Qt.rgba(0, 0, 0, 0.30) : Qt.rgba(1, 1, 1, 0.42)
     property var queueState: ({})
     required property var waveformPeaks
     required property var formatTimeFn
@@ -1060,6 +1065,9 @@ Rectangle {
                 interactive: root.player.hasTrack
                 loading: root.player.waveformLoading
                 compact: true
+                // The opaque gray of the theme clashes with the cover-tinted backdrop
+                unplayedColor: root.overlayTrackColor
+                hoverColor: root.overlayHoverColor
                 formatTimeFn: root.formatTimeFn
                 onSeekRequested: function(targetSecs) {
                     root.player.seekTo(targetSecs)
@@ -1182,6 +1190,7 @@ Rectangle {
                     theme: root.theme
                     volume: root.player.volume
                     sliderWidth: Math.max(60, width - 38)
+                    railColor: root.overlayTrackColor
                     onMuteToggled: root.muteToggled()
                     onVolumeMoved: function(value) { root.volumeMoved(value) }
                 }
