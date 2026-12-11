@@ -47,6 +47,7 @@ Rectangle {
             id: player.currentTrackId,
             title: player.currentTitle,
             artist: player.currentArtist,
+            album: player.currentAlbum,
             artworkUrl: player.currentArtworkUrl
         })
         : null
@@ -729,46 +730,90 @@ Rectangle {
             y: root.wide ? (content.height - implicitHeight) / 2 : content.height - implicitHeight
             spacing: 0
 
-            // Title, artist, album (subtle parallax + fade while swiping between tracks)
-            ColumnLayout {
+            // Title, artist, album carousel — locked 1:1 to each cover during horizontal swipes
+            Item {
+                id: titleCarousel
                 Layout.fillWidth: true
-                spacing: 0
-                readonly property real swipeProgress: Math.min(1.0, Math.abs(root.swipeX) / root.artPageWidth)
-                opacity: 1.0 - swipeProgress * 0.55
-                transform: Translate { x: root.swipeX * 0.18 }
+                readonly property real pageStep: root.wide ? width + 24 : root.artPageWidth
+                readonly property real slideOffset: root.wide
+                    ? root.swipeX * (pageStep / root.artPageWidth)
+                    : root.swipeX
+                // Keep the layout height driven by the active track's text block (no jump mid-swipe).
+                property real activeHeight: 68
+                Layout.preferredHeight: activeHeight
+                // Clip to the right column in wide mode; in narrow mode let text travel edge-to-edge with its cover.
+                clip: root.wide && Math.abs(root.swipeX) > 0.5
 
-                Label {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    text: root.player.hasTrack ? root.player.currentTitle : qsTr("Nothing playing")
-                    color: root.theme.textPrimary
-                    font.pixelSize: root.wide ? 28 : 22
-                    font.weight: Font.Bold
-                    wrapMode: Text.Wrap
-                    maximumLineCount: 2
-                    elide: Text.ElideRight
-                }
+                Repeater {
+                    id: titleRepeater
+                    model: 3
 
-                Label {
-                    Layout.fillWidth: true
-                    Layout.topMargin: 6
-                    horizontalAlignment: Text.AlignHCenter
-                    text: root.player.hasTrack ? root.player.currentArtist : qsTr("Pick a song and let it glow.")
-                    color: root.player.hasTrack ? root.theme.textSecondary : root.theme.textMuted
-                    font.pixelSize: root.wide ? 17 : 15
-                    font.weight: Font.Medium
-                    elide: Text.ElideRight
-                }
+                    delegate: ColumnLayout {
+                        id: titleSlide
+                        required property int index
+                        readonly property string role: root.cardRoles[index]
+                        readonly property var info: root.cardInfos[index]
+                        readonly property bool isCurrent: role === "cur"
 
-                Label {
-                    Layout.fillWidth: true
-                    Layout.topMargin: 3
-                    visible: root.player.hasTrack && root.player.currentAlbum.length > 0
-                    horizontalAlignment: Text.AlignHCenter
-                    text: root.player.currentAlbum
-                    color: root.theme.textMuted
-                    font.pixelSize: 13
-                    elide: Text.ElideRight
+                        width: titleCarousel.width
+                        x: root.slotOf(role) * titleCarousel.pageStep + titleCarousel.slideOffset
+                        y: (titleCarousel.height - implicitHeight) / 2
+                        spacing: 0
+                        visible: isCurrent || (Math.abs(root.swipeX) > 0.5 && info !== null)
+
+                        onImplicitHeightChanged: {
+                            if (isCurrent && implicitHeight > 0)
+                                titleCarousel.activeHeight = implicitHeight
+                        }
+                        onIsCurrentChanged: {
+                            if (isCurrent && implicitHeight > 0)
+                                titleCarousel.activeHeight = implicitHeight
+                        }
+                        Component.onCompleted: {
+                            if (isCurrent && implicitHeight > 0)
+                                titleCarousel.activeHeight = implicitHeight
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignHCenter
+                            text: titleSlide.info
+                                ? titleSlide.info.title
+                                : (titleSlide.isCurrent ? qsTr("Nothing playing") : "")
+                            color: root.theme.textPrimary
+                            font.pixelSize: root.wide ? 28 : 22
+                            font.weight: Font.Bold
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.topMargin: 6
+                            horizontalAlignment: Text.AlignHCenter
+                            text: titleSlide.info
+                                ? titleSlide.info.artist
+                                : (titleSlide.isCurrent ? qsTr("Pick a song and let it glow.") : "")
+                            color: titleSlide.info ? root.theme.textSecondary : root.theme.textMuted
+                            font.pixelSize: root.wide ? 17 : 15
+                            font.weight: Font.Medium
+                            elide: Text.ElideRight
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.topMargin: 3
+                            visible: titleSlide.info !== null
+                                && titleSlide.info.album !== undefined
+                                && titleSlide.info.album.length > 0
+                            horizontalAlignment: Text.AlignHCenter
+                            text: titleSlide.info && titleSlide.info.album ? titleSlide.info.album : ""
+                            color: root.theme.textMuted
+                            font.pixelSize: 13
+                            elide: Text.ElideRight
+                        }
+                    }
                 }
             }
 
