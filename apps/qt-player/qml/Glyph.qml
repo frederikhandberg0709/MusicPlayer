@@ -1,248 +1,84 @@
 import QtQuick
+import QtQuick.Shapes
 
-// Vector icon drawn in a 24x24 viewbox with 2px rounded strokes (lucide-style).
-// Use this instead of emoji / Unicode symbols, which render inconsistently.
-Canvas {
+// Lucide icon (https://lucide.dev) drawn as vector paths in a 24x24 viewbox with
+// 2px rounded strokes, scaled to the item's size. Use this instead of emoji /
+// Unicode symbols, which render inconsistently.
+//
+// `name` is an app-level name (play, next, queue, ...) mapped to a Lucide icon in
+// tools/gen_lucide_icons.py; rerun that script to add icons.
+Item {
     id: root
 
     property string name: ""
     property color color: "#FFFFFF"
     property real strokeWidth: 2.0
+    // Fill the outline as well as stroking it. On by default for the solid
+    // transport icons so they read as buttons.
+    property bool filled: name === "play" || name === "pause" || name === "stop"
+                          || name === "previous" || name === "next"
+
+    readonly property string pathData: lucidePath(name)
 
     implicitWidth: 18
     implicitHeight: 18
-    antialiasing: true
     Accessible.ignored: true
 
-    onNameChanged: requestPaint()
-    onColorChanged: requestPaint()
-    onStrokeWidthChanged: requestPaint()
-    onWidthChanged: requestPaint()
-    onHeightChanged: requestPaint()
+    Shape {
+        width: 24
+        height: 24
+        anchors.centerIn: parent
+        scale: Math.min(root.width, root.height) / 24
+        visible: root.pathData.length > 0 && scale > 0
+        preferredRendererType: Shape.CurveRenderer
 
-    function line(ctx, x1, y1, x2, y2) {
-        ctx.beginPath()
-        ctx.moveTo(x1, y1)
-        ctx.lineTo(x2, y2)
-        ctx.stroke()
-    }
+        ShapePath {
+            strokeColor: root.color
+            strokeWidth: root.strokeWidth
+            fillColor: root.filled ? root.color : "transparent"
+            fillRule: ShapePath.WindingFill
+            capStyle: ShapePath.RoundCap
+            joinStyle: ShapePath.RoundJoin
 
-    function poly(ctx, pts, close, fill) {
-        ctx.beginPath()
-        ctx.moveTo(pts[0], pts[1])
-        for (var i = 2; i < pts.length; i += 2)
-            ctx.lineTo(pts[i], pts[i + 1])
-        if (close)
-            ctx.closePath()
-        if (fill)
-            ctx.fill()
-        ctx.stroke()
-    }
-
-    function circle(ctx, cx, cy, r, fill) {
-        ctx.beginPath()
-        ctx.arc(cx, cy, r, 0, Math.PI * 2)
-        if (fill)
-            ctx.fill()
-        else
-            ctx.stroke()
-    }
-
-    function roundRect(ctx, x, y, w, h, r) {
-        ctx.beginPath()
-        ctx.moveTo(x + r, y)
-        ctx.lineTo(x + w - r, y)
-        ctx.quadraticCurveTo(x + w, y, x + w, y + r)
-        ctx.lineTo(x + w, y + h - r)
-        ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h)
-        ctx.lineTo(x + r, y + h)
-        ctx.quadraticCurveTo(x, y + h, x, y + h - r)
-        ctx.lineTo(x, y + r)
-        ctx.quadraticCurveTo(x, y, x + r, y)
-        ctx.closePath()
-        ctx.fill()
-    }
-
-    function speaker(ctx) {
-        poly(ctx, [11, 5, 6, 9, 2.5, 9, 2.5, 15, 6, 15, 11, 19], true, false)
-    }
-
-    onPaint: {
-        var ctx = getContext("2d")
-        ctx.reset()
-        if (width <= 0 || height <= 0)
-            return
-        var s = Math.min(width, height) / 24
-        ctx.translate((width - 24 * s) / 2, (height - 24 * s) / 2)
-        ctx.scale(s, s)
-        ctx.strokeStyle = root.color
-        ctx.fillStyle = root.color
-        ctx.lineWidth = root.strokeWidth
-        ctx.lineCap = "round"
-        ctx.lineJoin = "round"
-
-        switch (root.name) {
-        case "play":
-            ctx.lineWidth = 2.5
-            poly(ctx, [7.5, 4.5, 19.5, 12, 7.5, 19.5], true, true)
-            break
-        case "pause":
-            roundRect(ctx, 5.5, 4, 4.5, 16, 1.5)
-            roundRect(ctx, 14, 4, 4.5, 16, 1.5)
-            break
-        case "stop":
-            roundRect(ctx, 5.5, 5.5, 13, 13, 2.5)
-            break
-        case "previous":
-            line(ctx, 5, 5, 5, 19)
-            poly(ctx, [19, 5.5, 9, 12, 19, 18.5], true, true)
-            break
-        case "next":
-            line(ctx, 19, 5, 19, 19)
-            poly(ctx, [5, 5.5, 15, 12, 5, 18.5], true, true)
-            break
-        case "shuffle":
-            ctx.beginPath()
-            ctx.moveTo(3, 17); ctx.lineTo(6, 17)
-            ctx.bezierCurveTo(10.5, 17, 12.5, 7, 17, 7); ctx.lineTo(21, 7)
-            ctx.stroke()
-            ctx.beginPath()
-            ctx.moveTo(3, 7); ctx.lineTo(6, 7)
-            ctx.bezierCurveTo(10.5, 7, 12.5, 17, 17, 17); ctx.lineTo(21, 17)
-            ctx.stroke()
-            poly(ctx, [18, 4, 21, 7, 18, 10], false, false)
-            poly(ctx, [18, 14, 21, 17, 18, 20], false, false)
-            break
-        case "repeat":
-        case "repeat-one":
-            poly(ctx, [17, 2.5, 20.5, 6, 17, 9.5], false, false)
-            ctx.beginPath()
-            ctx.moveTo(3.5, 11); ctx.lineTo(3.5, 10)
-            ctx.quadraticCurveTo(3.5, 6, 7.5, 6); ctx.lineTo(20.5, 6)
-            ctx.stroke()
-            poly(ctx, [7, 21.5, 3.5, 18, 7, 14.5], false, false)
-            ctx.beginPath()
-            ctx.moveTo(20.5, 13); ctx.lineTo(20.5, 14)
-            ctx.quadraticCurveTo(20.5, 18, 16.5, 18); ctx.lineTo(3.5, 18)
-            ctx.stroke()
-            if (root.name === "repeat-one")
-                poly(ctx, [11, 10.5, 12.5, 9.5, 12.5, 14.5], false, false)
-            break
-        case "queue":
-            line(ctx, 3, 6, 16, 6)
-            line(ctx, 3, 12, 12, 12)
-            line(ctx, 3, 18, 12, 18)
-            line(ctx, 21, 15, 21, 5)
-            circle(ctx, 18.5, 16, 2.5, false)
-            break
-        case "playlists":
-            roundRect(ctx, 3, 3, 8, 8, 2)
-            line(ctx, 14, 5, 21, 5)
-            line(ctx, 14, 9, 19, 9)
-            line(ctx, 3, 15, 21, 15)
-            line(ctx, 3, 20, 16, 20)
-            break
-        case "library":
-        case "music":
-            poly(ctx, [9, 18, 9, 5, 21, 3, 21, 16], false, false)
-            circle(ctx, 6, 18, 3, false)
-            circle(ctx, 18, 16, 3, false)
-            break
-        case "search":
-            circle(ctx, 11, 11, 7, false)
-            line(ctx, 21, 21, 16.2, 16.2)
-            break
-        case "equalizer":
-            line(ctx, 4, 21, 4, 14); line(ctx, 4, 10, 4, 3)
-            line(ctx, 12, 21, 12, 12); line(ctx, 12, 8, 12, 3)
-            line(ctx, 20, 21, 20, 16); line(ctx, 20, 12, 20, 3)
-            line(ctx, 1.5, 14, 6.5, 14)
-            line(ctx, 9.5, 8, 14.5, 8)
-            line(ctx, 17.5, 16, 22.5, 16)
-            break
-        case "volume":
-            speaker(ctx)
-            ctx.beginPath(); ctx.arc(12, 12, 4.5, -Math.PI / 4, Math.PI / 4); ctx.stroke()
-            ctx.beginPath(); ctx.arc(12, 12, 8.5, -Math.PI / 4, Math.PI / 4); ctx.stroke()
-            break
-        case "volume-low":
-            speaker(ctx)
-            ctx.beginPath(); ctx.arc(12, 12, 4.5, -Math.PI / 4, Math.PI / 4); ctx.stroke()
-            break
-        case "mute":
-            speaker(ctx)
-            line(ctx, 22, 9, 16, 15)
-            line(ctx, 16, 9, 22, 15)
-            break
-        case "settings":
-            circle(ctx, 12, 12, 3, false)
-            circle(ctx, 12, 12, 7, false)
-            for (var k = 0; k < 8; k++) {
-                var a = k * Math.PI / 4
-                line(ctx, 12 + Math.cos(a) * 7, 12 + Math.sin(a) * 7, 12 + Math.cos(a) * 9.5, 12 + Math.sin(a) * 9.5)
-            }
-            break
-        case "close":
-            line(ctx, 6, 6, 18, 18)
-            line(ctx, 18, 6, 6, 18)
-            break
-        case "more":
-            circle(ctx, 5, 12, 1.8, true)
-            circle(ctx, 12, 12, 1.8, true)
-            circle(ctx, 19, 12, 1.8, true)
-            break
-        case "expand":
-            poly(ctx, [15, 3, 21, 3, 21, 9], false, false)
-            poly(ctx, [9, 21, 3, 21, 3, 15], false, false)
-            line(ctx, 21, 3, 14, 10)
-            line(ctx, 3, 21, 10, 14)
-            break
-        case "chevron-down":
-            poly(ctx, [6, 9, 12, 15, 18, 9], false, false)
-            break
-        case "plus":
-            line(ctx, 12, 5, 12, 19)
-            line(ctx, 5, 12, 19, 12)
-            break
-        case "check":
-            poly(ctx, [5, 12.5, 10, 17.5, 19, 7], false, false)
-            break
-        case "alert":
-            poly(ctx, [12, 3.5, 21.5, 20, 2.5, 20], true, false)
-            line(ctx, 12, 9.5, 12, 13.5)
-            circle(ctx, 12, 16.8, 1.1, true)
-            break
-        case "sun":
-            circle(ctx, 12, 12, 4, false)
-            for (var r = 0; r < 8; r++) {
-                var ra = r * Math.PI / 4
-                line(ctx, 12 + Math.cos(ra) * 7.5, 12 + Math.sin(ra) * 7.5, 12 + Math.cos(ra) * 9.5, 12 + Math.sin(ra) * 9.5)
-            }
-            break
-        case "moon":
-            ctx.beginPath()
-            // Crescent: outer disc minus a circle offset towards the top right
-            ctx.arc(12, 12, 8.5, 0.06, 4.65, false)
-            ctx.arc(16.5, 7.5, 6.4, 3.81, 0.898, true)
-            ctx.closePath()
-            ctx.stroke()
-            break
-        case "contrast":
-            circle(ctx, 12, 12, 9, false)
-            ctx.beginPath()
-            ctx.arc(12, 12, 9, -Math.PI / 2, Math.PI / 2, false)
-            ctx.closePath()
-            ctx.fill()
-            break
-        case "gauge":
-            ctx.beginPath()
-            ctx.arc(12, 14, 9, Math.PI * 0.85, Math.PI * 2.15, false)
-            ctx.stroke()
-            line(ctx, 12, 14, 16.5, 9)
-            circle(ctx, 12, 14, 1.6, true)
-            break
-        default:
-            break
+            PathSvg { path: root.pathData }
         }
     }
+
+    // BEGIN LUCIDE ICONS (generated by tools/gen_lucide_icons.py, do not edit)
+    // Lucide v1.79.0 (ISC), https://lucide.dev
+    function lucidePath(name) {
+        switch (name) {
+        case "play": return "M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z" // play
+        case "pause": return "M15 3h3a1 1 0 0 1 1 1v16a1 1 0 0 1 -1 1h-3a1 1 0 0 1 -1 -1v-16a1 1 0 0 1 1 -1z M6 3h3a1 1 0 0 1 1 1v16a1 1 0 0 1 -1 1h-3a1 1 0 0 1 -1 -1v-16a1 1 0 0 1 1 -1z" // pause
+        case "stop": return "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2z" // square
+        case "previous": return "M17.971 4.285A2 2 0 0 1 21 6v12a2 2 0 0 1-3.029 1.715l-9.997-5.998a2 2 0 0 1-.003-3.432z M3 20V4" // skip-back
+        case "next": return "M21 4v16 M6.029 4.285A2 2 0 0 0 3 6v12a2 2 0 0 0 3.029 1.715l9.997-5.998a2 2 0 0 0 .003-3.432z" // skip-forward
+        case "shuffle": return "M18 14l4 4-4 4 M18 2l4 4-4 4 M2 18h1.973a4 4 0 0 0 3.3-1.7l5.454-8.6a4 4 0 0 1 3.3-1.7H22 M2 6h1.972a4 4 0 0 1 3.6 2.2 M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45" // shuffle
+        case "repeat": return "M17 2l4 4-4 4 M3 11v-1a4 4 0 0 1 4-4h14 M7 22l-4-4 4-4 M21 13v1a4 4 0 0 1-4 4H3" // repeat
+        case "repeat-one": return "M17 2l4 4-4 4 M3 11v-1a4 4 0 0 1 4-4h14 M7 22l-4-4 4-4 M21 13v1a4 4 0 0 1-4 4H3 M11 10h1v4" // repeat-1
+        case "library": return "M4 3h6a1 1 0 0 1 1 1v16a1 1 0 0 1 -1 1h-6a1 1 0 0 1 -1 -1v-16a1 1 0 0 1 1 -1z M7 3v18 M20.4 18.9c.2.5-.1 1.1-.6 1.3l-1.9.7c-.5.2-1.1-.1-1.3-.6L11.1 5.1c-.2-.5.1-1.1.6-1.3l1.9-.7c.5-.2 1.1.1 1.3.6Z" // library-big
+        case "playlists": return "M16 5H3 M11 12H3 M11 19H3 M21 16V5 M15 16a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z" // list-music
+        case "queue": return "M11 5h10 M11 12h10 M11 19h10 M4 4h1v5 M4 9h2 M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02" // list-ordered
+        case "search": return "M21 21l-4.34-4.34 M3 11a8 8 0 1 0 16 0a8 8 0 1 0 -16 0z" // search
+        case "equalizer": return "M10 8h4 M12 21v-9 M12 8V3 M17 16h4 M19 12V3 M19 21v-5 M3 14h4 M5 10V3 M5 21v-7" // sliders-vertical
+        case "settings": return "M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915 M9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z" // settings
+        case "music": return "M21 16V3a1 1 0 0 0-1.28-.96l-10 2.917a1 1 0 0 0-.72.96V19 M15 16a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z M3 19a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z" // music
+        case "volume": return "M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z M16 9a5 5 0 0 1 0 6 M19.364 18.364a9 9 0 0 0 0-12.728" // volume-2
+        case "volume-low": return "M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z M16 9a5 5 0 0 1 0 6" // volume-1
+        case "mute": return "M11 4.702a.7.7 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.7.7 0 0 0 11 19.298z M16.5 14.5l5-5 M16.5 9.5l5 5" // volume-x
+        case "close": return "M18 6 6 18 M6 6l12 12" // x
+        case "more": return "M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0z M18 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0z M4 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0z" // ellipsis
+        case "expand": return "M15 3h6v6 M21 3l-7 7 M3 21l7-7 M9 21H3v-6" // maximize-2
+        case "chevron-down": return "M6 9l6 6 6-6" // chevron-down
+        case "plus": return "M5 12h14 M12 5v14" // plus
+        case "check": return "M20 6 9 17l-5-5" // check
+        case "alert": return "M21.73 18l-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3 M12 9v4 M12 17h.01" // triangle-alert
+        case "gauge": return "M12 14l4-4 M3.34 19a10 10 0 1 1 17.32 0" // gauge
+        case "sun": return "M8 12a4 4 0 1 0 8 0a4 4 0 1 0 -8 0z M12 2v2 M12 20v2 M4.93 4.93l1.41 1.41 M17.66 17.66l1.41 1.41 M2 12h2 M20 12h2 M6.34 17.66l-1.41 1.41 M19.07 4.93l-1.41 1.41" // sun
+        case "moon": return "M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" // moon
+        case "contrast": return "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0z M12 18a6 6 0 0 0 0-12v12z" // contrast
+        default: return ""
+        }
+    }
+    // END LUCIDE ICONS
 }
