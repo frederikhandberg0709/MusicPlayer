@@ -275,7 +275,14 @@ Rectangle {
     // So while a scroll gesture belongs to the player, Main.qml lays a wheel-only layer over
     // the whole window and hands its events to routeWheel(): live gesture events go to the
     // player's own handler, leftovers after a vertical swipe are swallowed.
+    //
+    // The swallowing lasts until the sheet has come to rest (or slid out, plus a short grace
+    // period) and only ends between gestures. The page underneath scrolls on any update or
+    // momentum event that reaches it, so the tail of a gesture must never leak through.
+    // That includes the light touch a hand often makes on the trackpad right after a flick.
     property bool absorbingWheel: false
+    // A swallowed gesture (or a run of mouse-wheel ticks) is still going.
+    property bool absorbMidGesture: false
     readonly property bool capturingWheel: absorbingWheel
         || (open && (gestureArea.wheelTouching || gestureArea.wheelAxis !== ""))
 
@@ -286,33 +293,74 @@ Rectangle {
             gestureArea.handleWheel(wheel)
     }
 
-    function startAbsorbingWheel() {
+    // `mouseWheel`: phaseless ticks, whose run ends on a short pause rather than an end event.
+    function startAbsorbingWheel(mouseWheel) {
         absorbingWheel = true
+        absorbMidGesture = true
+        absorbIdle.interval = mouseWheel ? 300 : 1200
         absorbIdle.restart()
     }
 
+    function stopAbsorbingWheel() {
+        absorbingWheel = false
+        absorbMidGesture = false
+        absorbIdle.stop()
+        absorbGrace.stop()
+    }
+
+    // Lets go once nothing is left to protect: no swallowed gesture in progress, the sheet at
+    // rest, and the grace period after it slid out over.
+    function maybeStopAbsorbingWheel() {
+        if (absorbingWheel && !absorbMidGesture && !sheetSpring.running && !absorbGrace.running)
+            stopAbsorbingWheel()
+    }
+
     function absorbWheel(wheel) {
-        // A new touch on the trackpad is a new gesture: it goes through.
-        if (wheel.phase === Qt.ScrollBegin) {
-            absorbingWheel = false
-            absorbIdle.stop()
+        if (wheel.phase === Qt.ScrollBegin && open) {
+            // Fingers down while the sheet is still on screen (sliding away or springing
+            // back): the new gesture is the player's, so it can catch the sheet, wherever the
+            // pointer is.
+            stopAbsorbingWheel()
+            gestureArea.handleWheel(wheel)
+            return
+        }
+        if (wheel.phase === Qt.ScrollBegin && !absorbGrace.running && !sheetSpring.running) {
+            // A fresh touch once the sheet is gone and settled belongs to the page again, even
+            // if the last gesture's end never arrived.
+            stopAbsorbingWheel()
             wheel.accepted = false
             return
         }
+        // Everything else is swallowed whole, a new gesture just after the sheet left included.
         wheel.accepted = true
         if (wheel.phase === Qt.ScrollEnd) {
-            absorbingWheel = false
+            absorbMidGesture = false
             absorbIdle.stop()
+            maybeStopAbsorbingWheel()
         } else {
+            absorbMidGesture = true
+            // Inertia comes every frame and resting fingers send nothing, so a phased gesture
+            // gets a long fallback in case its ScrollEnd never shows up. Mouse wheels have no
+            // end event: a short pause ends their run.
+            absorbIdle.interval = wheel.phase === Qt.NoScrollPhase ? 300 : 1200
             absorbIdle.restart()
         }
     }
 
     Timer {
         id: absorbIdle
-        // Inertia events come every frame; a pause this long means the gesture is over.
-        interval: 300
-        onTriggered: root.absorbingWheel = false
+        interval: 1200
+        onTriggered: {
+            root.absorbMidGesture = false
+            root.maybeStopAbsorbingWheel()
+        }
+    }
+
+    Timer {
+        id: absorbGrace
+        // After the sheet slid out: long enough to cover the hand settling back on the trackpad.
+        interval: 250
+        onTriggered: root.maybeStopAbsorbingWheel()
     }
 
     // ── Sheet motion ──
@@ -367,9 +415,13 @@ Rectangle {
     function finishSheetSettle() {
         if (!sheetSpring.closing) {
             dragDismissY = sheetSpring.target
+            maybeStopAbsorbingWheel()
             return
         }
         sheetSpring.closing = false
+        // Keep the page underneath out of the swipe's tail for a moment longer.
+        if (absorbingWheel)
+            absorbGrace.restart()
         if (open) {
             // Already off screen: close without another slide.
             instantClose = true
@@ -666,9 +718,13 @@ Rectangle {
                 root.releaseSwipe(v.x)
             } else if (prevAxis === "y" && root.dragDismissY !== 0) {
                 // The player is not under the pointer for the rest of this gesture's inertia.
-                root.startAbsorbingWheel()
+                root.startAbsorbingWheel(!useVelocity)
                 root.releaseSheet(v.y)
             }
+            // Also a gesture that grabbed a moving sheet without dragging it: the sheet may
+            // not be under the pointer either.
+            if (sheetSpring.running && !root.absorbingWheel)
+                root.startAbsorbingWheel(!useVelocity)
             // A cover caught mid-settle by fingers that then didn't swipe sideways.
             if (prevAxis !== "x" && root.swipeX !== 0 && !root.swipeSettling)
                 root.releaseSwipe(0)
@@ -765,7 +821,7 @@ Rectangle {
                 if (!phased && root.dragDismissY > root.dismissThreshold) {
                     wheelLocked = true
                     wheelRawY = 0
-                    root.startAbsorbingWheel()
+                    root.startAbsorbingWheel(true)
                     root.settleSheetTo(root.sheetExitY, 1200, true)
                 }
             }

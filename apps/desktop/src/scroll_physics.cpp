@@ -51,6 +51,9 @@ public:
     static constexpr double kMaxReboundSeconds = 1.6;
     static constexpr double kVelocityStaleMs = 45.0;
     static constexpr double kMaxMomentumOvershootRatio = 0.30;
+    // Inertia events arrive every frame; a gap this long (generous, for stalled frames) means
+    // they belong to another gesture.
+    static constexpr quint64 kOwnedGestureGapMs = 400;
 
     explicit ListOverscrollFilter(QQuickItem *flickable)
         : QObject(flickable)
@@ -70,6 +73,7 @@ public:
             inMomentum_ = false;
             inMomentumOvershoot_ = false;
             gestureActive_ = false;
+            ownsGesture_ = false;
             rawOverscroll_ = 0.0;
             clampContentYToBounds();
         });
@@ -180,6 +184,34 @@ protected:
             deltaY = static_cast<double>(wheel->angleDelta().y()) * 0.5;
         }
         const double stepY = -deltaY;
+
+        // Qt sends each scroll event to whatever is under the pointer, so when something that
+        // was under the pointer moves away mid-gesture (the full-screen player swiped down),
+        // the rest of that gesture's inertia lands here. Like a native scroll view, only
+        // scroll on inertia from a gesture this list was tracking: its own begin/update or
+        // momentum came just before. Fingers resting mid-gesture send nothing, but the next
+        // movement is an update, which re-establishes ownership before any momentum.
+        const quint64 eventMs = wheel->timestamp();
+        if (phase == Qt::ScrollBegin || phase == Qt::ScrollUpdate) {
+            ownsGesture_ = true;
+            lastOwnedEventMs_ = eventMs;
+        } else if (phase == Qt::ScrollMomentum) {
+            const bool recent = ownsGesture_ && eventMs >= lastOwnedEventMs_
+                && eventMs - lastOwnedEventMs_ <= kOwnedGestureGapMs;
+            if (!recent) {
+                ownsGesture_ = false;
+                wheel->accept();
+                return true;
+            }
+            lastOwnedEventMs_ = eventMs;
+        } else if (phase == Qt::ScrollEnd) {
+            const bool owned = ownsGesture_;
+            ownsGesture_ = false;
+            if (!owned) {
+                wheel->accept();
+                return true;
+            }
+        }
 
         switch (phase) {
         case Qt::ScrollBegin:
@@ -684,6 +716,9 @@ private:
     bool hasLastWrittenContentY_ = false;
     double lastWrittenContentY_ = 0.0;
     bool gestureActive_ = false;
+    // Saw this gesture's begin/update (see the ownership check in eventFilter).
+    bool ownsGesture_ = false;
+    quint64 lastOwnedEventMs_ = 0;
     bool inMomentum_ = false;
     bool inMomentumOvershoot_ = false;
     double rawOverscroll_ = 0.0;
