@@ -120,6 +120,7 @@ struct PlaylistTrackDto {
 #[serde(rename_all = "camelCase")]
 struct QueueStateDto {
     current: Option<SongDto>,
+    previous: Option<SongDto>,
     up_next: Vec<SongDto>,
     upcoming: Vec<SongDto>,
 }
@@ -271,6 +272,11 @@ mod ffi {
         #[qinvokable]
         #[cxx_name = "previousTrack"]
         fn previous_track(self: Pin<&mut PlayerController>) -> bool;
+
+        /// Goes to the previous track in history, never restarting the current one.
+        #[qinvokable]
+        #[cxx_name = "skipToPreviousTrack"]
+        fn skip_to_previous_track(self: Pin<&mut PlayerController>) -> bool;
 
         #[qinvokable]
         #[cxx_name = "seekTo"]
@@ -1036,17 +1042,21 @@ impl ffi::PlayerController {
             return true;
         }
 
+        if self.queue.peek_previous().is_some() {
+            return self.skip_to_previous_track();
+        }
+        if *self.has_track() {
+            self.as_mut().seek_to(0.0);
+            return true;
+        }
+        false
+    }
+
+    fn skip_to_previous_track(mut self: Pin<&mut Self>) -> bool {
         let prev_id = self.as_mut().rust_mut().queue.previous();
         let ok = match prev_id {
             Some(id) => self.as_mut().play_track_by_id(id),
-            None => {
-                if *self.has_track() {
-                    self.as_mut().seek_to(0.0);
-                    true
-                } else {
-                    false
-                }
-            }
+            None => false,
         };
         self.as_mut().notify_queue_changed();
         ok
@@ -1855,13 +1865,20 @@ impl ffi::PlayerController {
             .map(|entry| SongDto::from_indexed(entry))
             .collect();
 
+        let previous_dto = self
+            .queue
+            .peek_previous()
+            .and_then(|id| by_id.get(&id))
+            .map(|entry| SongDto::from_indexed(entry));
+
         let payload = QueueStateDto {
             current: current_dto,
+            previous: previous_dto,
             up_next: up_next_dtos,
             upcoming: upcoming_dtos,
         };
         let json = serde_json::to_string(&payload).unwrap_or_else(|_| {
-            r#"{"current":null,"upNext":[],"upcoming":[]}"#.to_string()
+            r#"{"current":null,"previous":null,"upNext":[],"upcoming":[]}"#.to_string()
         });
         QString::from(json.as_str())
     }

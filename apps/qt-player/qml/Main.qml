@@ -1733,10 +1733,12 @@ ApplicationWindow {
 
         // MOBILE SWIPE-TO-SKIP & PULL-UP MINI-PLAYER
         MobileMiniPlayer {
+            id: mobileMiniPlayer
             visible: window.isCompact
             Layout.fillWidth: true
             player: player
             theme: theme
+            queueState: window.queueState
             onExpandRequested: window.showFullScreenPlayer = true
         }
 
@@ -1832,6 +1834,7 @@ ApplicationWindow {
         anchors.right: parent.right
         height: parent.height
         open: window.showFullScreenPlayer
+        pullUpDistance: mobileMiniPlayer.visible ? mobileMiniPlayer.pullUpDistance : 0
         player: player
         theme: theme
         waveformPeaks: window.waveformPeaks

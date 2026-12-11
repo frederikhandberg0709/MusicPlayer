@@ -230,15 +230,24 @@ impl PlaybackQueue {
         &self.up_next
     }
 
-    pub fn can_go_previous(&self) -> bool {
-        match self.history_index {
-            Some(idx) if idx > 0 => true,
-            _ => {
-                self.repeat == RepeatMode::All
-                    && self.shuffle == ShuffleMode::Off
-                    && self.source_order.len() > 1
-            }
+    fn previous_source_track(&self) -> Option<Uuid> {
+        if self.shuffle != ShuffleMode::Off || self.source_order.is_empty() {
+            return None;
         }
+        let cur_pos = self
+            .current
+            .and_then(|cur| self.source_order.iter().position(|id| *id == cur));
+        match cur_pos {
+            Some(pos) if pos > 0 => Some(self.source_order[pos - 1]),
+            Some(0) | None if self.repeat == RepeatMode::All && self.source_order.len() > 1 => {
+                self.source_order.last().copied()
+            }
+            _ => None,
+        }
+    }
+
+    pub fn can_go_previous(&self) -> bool {
+        self.peek_previous().is_some()
     }
 
     pub fn can_go_next(&self) -> bool {
@@ -272,7 +281,18 @@ impl PlaybackQueue {
         }
     }
 
-    /// Navigates backward through playback history.
+    /// The track `previous()` would move to, without moving.
+    pub fn peek_previous(&self) -> Option<Uuid> {
+        if let Some(idx) = self.history_index {
+            if idx > 0 {
+                return self.history.get(idx - 1).copied();
+            }
+        }
+        self.previous_source_track()
+    }
+
+    /// Navigates backward through playback history, falling back to earlier tracks in the
+    /// active source list when shuffle is off.
     pub fn previous(&mut self) -> Option<Uuid> {
         if let Some(idx) = self.history_index {
             if idx > 0 {
@@ -283,14 +303,11 @@ impl PlaybackQueue {
             }
         }
 
-        if self.repeat == RepeatMode::All
-            && self.shuffle == ShuffleMode::Off
-            && !self.source_order.is_empty()
-        {
-            let wrapped = *self.source_order.last()?;
-            self.history.insert(0, wrapped);
+        if let Some(prev_id) = self.previous_source_track() {
+            self.history.insert(0, prev_id);
             self.history_index = Some(0);
-            self.current = Some(wrapped);
+            self.current = Some(prev_id);
+            self.played_in_cycle.insert(prev_id);
             return self.current;
         }
 
@@ -385,8 +402,9 @@ impl PlaybackQueue {
 
         match self.shuffle {
             ShuffleMode::Off => {
-                let start_idx = self
-                    .current
+                // Continue source preview after any forward history entries already added above.
+                let anchor = self.history.last().copied().or(self.current);
+                let start_idx = anchor
                     .and_then(|cur| self.source_order.iter().position(|id| *id == cur))
                     .map(|idx| idx + 1)
                     .unwrap_or(0);
@@ -633,6 +651,60 @@ mod tests {
         queue.set_repeat(RepeatMode::All);
         assert_eq!(queue.advance(&lib), Some(t3.id));
         assert_eq!(queue.advance(&lib), Some(t1.id));
+    }
+
+    #[test]
+    fn peek_previous_matches_previous_without_moving() {
+        let t1 = Track::new("1.flac", "One", "A", "Alb", 180, AudioFormat::Flac);
+        let t2 = Track::new("2.flac", "Two", "B", "Alb", 180, AudioFormat::Flac);
+        let t3 = Track::new("3.flac", "Three", "C", "Alb", 180, AudioFormat::Flac);
+        let lib = vec![t1.clone(), t2.clone(), t3.clone()];
+
+        let mut queue = PlaybackQueue::with_seed(1);
+        queue.set_source_tracks(vec![t1.id, t2.id, t3.id]);
+        assert_eq!(queue.peek_previous(), None);
+
+        queue.skip_next(&lib);
+        assert_eq!(queue.peek_previous(), Some(t1.id));
+        assert_eq!(queue.current(), Some(t2.id));
+        assert_eq!(queue.previous(), Some(t1.id));
+
+        // At the start of history, Repeat All wraps to the last source track.
+        queue.set_repeat(RepeatMode::All);
+        assert_eq!(queue.peek_previous(), Some(t3.id));
+        assert_eq!(queue.previous(), Some(t3.id));
+    }
+
+    #[test]
+    fn previous_navigates_above_when_starting_mid_list() {
+        let t1 = Track::new("1.flac", "One", "A", "Alb", 180, AudioFormat::Flac);
+        let t2 = Track::new("2.flac", "Two", "B", "Alb", 180, AudioFormat::Flac);
+        let t3 = Track::new("3.flac", "Three", "C", "Alb", 180, AudioFormat::Flac);
+        let t4 = Track::new("4.flac", "Four", "D", "Alb", 180, AudioFormat::Flac);
+        let lib = vec![t1.clone(), t2.clone(), t3.clone(), t4.clone()];
+
+        let mut queue = PlaybackQueue::with_seed(1);
+        queue.set_source_tracks_at(vec![t1.id, t2.id, t3.id, t4.id], 2);
+        assert_eq!(queue.current(), Some(t3.id));
+        assert!(queue.can_go_previous());
+        assert_eq!(queue.peek_previous(), Some(t2.id));
+
+        // Stepping back moves to the song above in the list, and upcoming preview keeps t3 once.
+        assert_eq!(queue.previous(), Some(t2.id));
+        assert_eq!(queue.preview_upcoming(&lib, 5), vec![t3.id, t4.id]);
+        assert_eq!(queue.peek_previous(), Some(t1.id));
+
+        assert_eq!(queue.previous(), Some(t1.id));
+        assert_eq!(queue.preview_upcoming(&lib, 5), vec![t2.id, t3.id, t4.id]);
+        assert!(!queue.can_go_previous());
+        assert_eq!(queue.peek_previous(), None);
+        assert_eq!(queue.previous(), None);
+
+        // Moving forward steps back through t2 -> t3 -> t4 cleanly.
+        assert_eq!(queue.skip_next(&lib), Some(t2.id));
+        assert_eq!(queue.skip_next(&lib), Some(t3.id));
+        assert_eq!(queue.skip_next(&lib), Some(t4.id));
+        assert_eq!(queue.skip_next(&lib), None);
     }
 
     #[test]

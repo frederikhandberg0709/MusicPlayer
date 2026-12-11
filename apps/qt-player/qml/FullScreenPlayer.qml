@@ -29,6 +29,8 @@ Rectangle {
     signal volumeMoved(real value)
 
     property real dragDismissY: 0.0
+    // While closed: how far the mini player's swipe-up has pulled this up from the bottom edge.
+    property real pullUpDistance: 0.0
 
     readonly property bool wide: width >= 820 && width > height * 1.15
     readonly property string artUrl: player.currentArtworkUrl || ""
@@ -44,8 +46,10 @@ Rectangle {
         NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
     }
 
-    visible: open || slide < 0.999
-    y: dragDismissY + slide * (parent ? parent.height : 1000)
+    visible: open || slide < 0.999 || pullUpDistance > 0.5
+    // The min() lets the open slide take over from a pull-up without a jump.
+    y: dragDismissY + Math.min(slide * (parent ? parent.height : 1000),
+                               (parent ? parent.height : 1000) - pullUpDistance)
     z: 50
 
     Accessible.role: Accessible.Dialog
