@@ -116,8 +116,8 @@ Item {
                         implicitHeight: 56
                         radius: 8
                         color: eqRowMouse.pressed ? root.theme.bgPressed
-                             : (eqRowMouse.containsMouse ? root.theme.bgHover : root.theme.bgSurfaceAlt)
-                        border.color: eqRow.activeFocus ? root.theme.focusRing : root.theme.borderSubtle
+                             : (eqRowMouse.containsMouse ? root.theme.bgHover : root.theme.bgPanel)
+                        border.color: eqRow.activeFocus ? root.theme.focusRing : root.theme.borderGlass
                         border.width: eqRow.activeFocus ? 2 : 1
                         activeFocusOnTab: true
                         Behavior on color { ColorAnimation { duration: 120 } }
@@ -191,8 +191,8 @@ Item {
                         Layout.fillWidth: true
                         implicitHeight: appearanceCol.implicitHeight + 24
                         radius: 8
-                        color: root.theme.bgSurfaceAlt
-                        border.color: root.theme.borderSubtle
+                        color: root.theme.bgPanel
+                        border.color: root.theme.borderGlass
                         border.width: 1
 
                         ColumnLayout {
@@ -282,8 +282,8 @@ Item {
                         Layout.fillWidth: true
                         implicitHeight: libraryCol.implicitHeight + 24
                         radius: 8
-                        color: root.theme.bgSurfaceAlt
-                        border.color: root.theme.borderSubtle
+                        color: root.theme.bgPanel
+                        border.color: root.theme.borderGlass
                         border.width: 1
 
                         ColumnLayout {
@@ -452,8 +452,8 @@ Item {
                         Layout.fillWidth: true
                         implicitHeight: helpRow.implicitHeight + 24
                         radius: 8
-                        color: root.theme.bgSurfaceAlt
-                        border.color: root.theme.borderSubtle
+                        color: root.theme.bgPanel
+                        border.color: root.theme.borderGlass
                         border.width: 1
 
                         RowLayout {

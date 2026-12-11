@@ -288,8 +288,8 @@ Item {
                     Layout.fillWidth: true
                     implicitHeight: 120
                     radius: 10
-                    color: root.theme.bgSurface
-                    border.color: root.theme.borderSubtle
+                    color: root.theme.bgPanel
+                    border.color: root.theme.borderGlass
 
                     Label {
                         anchors.centerIn: parent
@@ -323,8 +323,8 @@ Item {
                             delegate: Rectangle {
                                 required property var modelData
                                 radius: 8
-                                color: plHitMouse.containsMouse ? root.theme.bgRowHover : root.theme.bgSurface
-                                border.color: root.theme.borderSubtle
+                                color: plHitMouse.containsMouse ? root.theme.bgHover : root.theme.bgChip
+                                border.color: root.theme.borderGlass
                                 implicitWidth: Math.min(resultsCol.width, Math.max(180, plHitRow.implicitWidth + 24))
                                 implicitHeight: 46
 
@@ -398,8 +398,8 @@ Item {
                             delegate: Rectangle {
                                 required property var modelData
                                 radius: 18
-                                color: artHitMouse.containsMouse ? root.theme.bgRowSelected : root.theme.bgSurface
-                                border.color: root.theme.borderSubtle
+                                color: artHitMouse.containsMouse ? root.theme.navSelected : root.theme.bgChip
+                                border.color: root.theme.borderGlass
                                 implicitWidth: artHitRow.implicitWidth + 24
                                 implicitHeight: 38
 
@@ -458,8 +458,8 @@ Item {
                                 width: root.isCompact ? Math.floor((resultsCol.width - 8) / 2) : 220
                                 height: 64
                                 radius: 8
-                                color: albHitMouse.containsMouse ? root.theme.bgRowHover : root.theme.bgSurface
-                                border.color: root.theme.borderSubtle
+                                color: albHitMouse.containsMouse ? root.theme.bgHover : root.theme.bgChip
+                                border.color: root.theme.borderGlass
 
                                 MouseArea {
                                     id: albHitMouse
@@ -554,7 +554,7 @@ Item {
                             radius: 8
                             readonly property bool isCurrent: player.currentFilePath === modelData.absolutePath
                             readonly property bool isContextTarget: songContextMenu.opened && songContextMenu.contextIndex === index
-                            color: isCurrent ? root.theme.bgRowSelected : ((sMouse.containsMouse || isContextTarget) ? root.theme.bgRowHover : root.theme.bgSurfaceAlt)
+                            color: isCurrent ? root.theme.navSelected : ((sMouse.containsMouse || isContextTarget) ? root.theme.bgHover : "transparent")
                             border.color: (isCurrent || isContextTarget) ? root.theme.borderAccent : "transparent"
                             border.width: 1
 

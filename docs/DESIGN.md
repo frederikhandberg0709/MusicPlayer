@@ -21,6 +21,7 @@ We like blur and glow. Use them deliberately:
 | Artwork glow | Sidebar "Now Playing" art card | `NowPlayingCard.qml` — a blurred copy of the art sits behind the art so it glows in its own colors. |
 | Accent glow | Primary actions (Play button, selected tab) | `MultiEffect` shadow tinted with `theme.accentGlow`. |
 | Glass | Sidebar, transport bar | Translucent `theme.bgGlass*` colors over the backdrop. |
+| Frosted panels & rows | Cards, list panes, list rows | Panels use `theme.bgPanel` + `theme.borderGlass`; rows are transparent at rest, `theme.bgHover` on hover, `theme.navSelected` when current/selected. Never put opaque `bgSurface*` slabs over the backdrop. |
 
 Rules:
 - Glow belongs to **one or two** things on screen at a time (the art and the play button). If everything glows, nothing does.

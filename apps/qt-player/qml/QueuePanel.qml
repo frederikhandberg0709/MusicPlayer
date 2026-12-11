@@ -29,8 +29,8 @@ Rectangle {
         property bool lifted: false
 
         radius: 7
-        color: lifted ? theme.bgElevated : (highlighted ? theme.bgRowHover : theme.bgSurfaceAlt)
-        border.color: outlined ? theme.borderAccent : theme.borderSubtle
+        color: lifted ? theme.bgElevated : (highlighted ? theme.bgHover : "transparent")
+        border.color: outlined ? theme.borderAccent : "transparent"
         border.width: 1
 
         Behavior on color { ColorAnimation { duration: 140 } }
@@ -182,7 +182,8 @@ Rectangle {
         }
     }
 
-    color: root.theme.bgSurface
+    // Same frosted glass as the left sidebar so the ambient backdrop shows through
+    color: root.theme.bgGlassSidebar
 
     Accessible.role: Accessible.Pane
     Accessible.name: qsTr("Playback Queue panel")
@@ -242,7 +243,7 @@ Rectangle {
             Layout.fillWidth: true
             implicitHeight: 54
             radius: 8
-            color: root.theme.bgRowSelected
+            color: root.theme.navSelected
             border.color: root.theme.borderAccent
             border.width: 1
 
@@ -495,9 +496,9 @@ Rectangle {
                 height: 44
                 radius: 6
                 readonly property bool isContextTarget: upcomingContextMenu.opened && upcomingContextMenu.contextIndex === index
-                color: (upcomingMouse.containsMouse || isContextTarget) ? root.theme.bgRowHover : root.theme.bgSurfaceAlt
-                border.color: isContextTarget ? root.theme.borderAccent : root.theme.borderSubtle
-                border.width: (isContextTarget || root.theme.isLight) ? 1 : 0
+                color: (upcomingMouse.containsMouse || isContextTarget) ? root.theme.bgHover : "transparent"
+                border.color: root.theme.borderAccent
+                border.width: isContextTarget ? 1 : 0
 
                 MouseArea {
                     id: upcomingMouse

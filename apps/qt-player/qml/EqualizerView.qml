@@ -188,8 +188,8 @@ Item {
                 Layout.fillWidth: true
                 implicitHeight: topBarFlow.implicitHeight + 24
                 radius: 10
-                color: root.theme.bgSurface
-                border.color: root.theme.borderSubtle
+                color: root.theme.bgPanel
+                border.color: root.theme.borderGlass
                 border.width: 1
 
                 Flow {
@@ -214,8 +214,8 @@ Item {
                     // Live clipping protection readout
                     Rectangle {
                         radius: 14
-                        color: player.eqLimiterReductionDb < -0.1 ? root.theme.warningBg : root.theme.bgElevated
-                        border.color: player.eqLimiterReductionDb < -0.1 ? root.theme.warningBorder : root.theme.borderSubtle
+                        color: player.eqLimiterReductionDb < -0.1 ? root.theme.warningBg : root.theme.bgChip
+                        border.color: player.eqLimiterReductionDb < -0.1 ? root.theme.warningBorder : root.theme.borderGlass
                         implicitWidth: limLbl.implicitWidth + 18
                         implicitHeight: 30
 
@@ -261,8 +261,8 @@ Item {
                 Layout.fillWidth: true
                 implicitHeight: presetsCol.implicitHeight + 24
                 radius: 10
-                color: root.theme.bgSurface
-                border.color: root.theme.borderSubtle
+                color: root.theme.bgPanel
+                border.color: root.theme.borderGlass
                 border.width: 1
 
                 ColumnLayout {
@@ -321,8 +321,8 @@ Item {
                 Layout.fillWidth: true
                 Layout.preferredHeight: root.isCompact ? 130 : 165
                 radius: 10
-                color: root.theme.bgSurfaceAlt
-                border.color: root.theme.borderSubtle
+                color: root.theme.bgChip
+                border.color: root.theme.borderGlass
                 border.width: 1
 
                 Canvas {
@@ -451,8 +451,8 @@ Item {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 276
                 radius: 10
-                color: root.theme.bgSurface
-                border.color: root.theme.borderSubtle
+                color: root.theme.bgPanel
+                border.color: root.theme.borderGlass
                 border.width: 1
 
                 Flickable {

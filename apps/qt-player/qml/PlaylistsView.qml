@@ -47,10 +47,10 @@ Item {
 
         radius: 8
         opacity: track.missing ? 0.65 : 1.0
-        color: isCurrent ? theme.bgRowSelected
-             : lifted ? theme.bgElevated
-             : highlighted ? theme.bgRowHover
-             : theme.bgSurfaceAlt
+        color: lifted ? theme.bgElevated
+             : isCurrent ? theme.navSelected
+             : highlighted ? theme.bgHover
+             : "transparent"
         border.color: outlined ? theme.borderAccent : "transparent"
         border.width: 1
 
@@ -484,8 +484,8 @@ Item {
             }
 
             radius: 10
-            color: root.isCompact ? "transparent" : root.theme.bgSurface
-            border.color: root.isCompact ? "transparent" : root.theme.borderSubtle
+            color: root.isCompact ? "transparent" : root.theme.bgPanel
+            border.color: root.isCompact ? "transparent" : root.theme.borderGlass
             border.width: root.isCompact ? 0 : 1
 
             ColumnLayout {
@@ -572,10 +572,10 @@ Item {
                         // Selection only means something when the playlist is shown beside the list.
                         readonly property bool isSelected: !root.isCompact && modelData.id === root.selectedPlaylistId
                         readonly property bool isContextTarget: playlistContextMenu.opened && playlistContextMenu.contextPlaylist && playlistContextMenu.contextPlaylist.id === modelData.id
-                        color: isSelected ? root.theme.bgRowSelected
+                        color: isSelected ? root.theme.navSelected
                              : plMouse.pressed ? root.theme.bgPressed
-                             : (plMouse.containsMouse || isContextTarget) ? root.theme.bgRowHover
-                             : root.theme.bgSurfaceAlt
+                             : (plMouse.containsMouse || isContextTarget) ? root.theme.bgHover
+                             : "transparent"
                         border.color: (isSelected || isContextTarget) ? root.theme.borderAccent : "transparent"
                         border.width: 1
                         Behavior on color { ColorAnimation { duration: 120 } }
@@ -612,16 +612,18 @@ Item {
                                 Layout.preferredWidth: tileSize
                                 Layout.preferredHeight: tileSize
                                 radius: 8
-                                color: root.theme.bgChip
-                                border.color: root.theme.borderGlass
-                                border.width: 1
+                                gradient: Gradient {
+                                    orientation: Gradient.Vertical
+                                    GradientStop { position: 0.0; color: root.theme.withAlpha(root.theme.accent, root.theme.isLight ? 0.18 : 0.28) }
+                                    GradientStop { position: 1.0; color: root.theme.withAlpha(root.theme.accentAlt, root.theme.isLight ? 0.12 : 0.20) }
+                                }
 
                                 Glyph {
                                     anchors.centerIn: parent
                                     width: root.isCompact ? 20 : 17
                                     height: width
                                     name: "playlists"
-                                    color: plRow.isSelected ? root.theme.accentBright : root.theme.textSecondary
+                                    color: root.theme.textAccent
                                 }
                             }
 
@@ -680,8 +682,8 @@ Item {
             }
 
             radius: 10
-            color: root.isCompact ? "transparent" : root.theme.bgSurface
-            border.color: root.isCompact ? "transparent" : root.theme.borderSubtle
+            color: root.isCompact ? "transparent" : root.theme.bgPanel
+            border.color: root.isCompact ? "transparent" : root.theme.borderGlass
             border.width: root.isCompact ? 0 : 1
 
             // Empty state when no playlist selected
