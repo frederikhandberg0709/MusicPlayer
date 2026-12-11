@@ -5,8 +5,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use music_core::audio::{
-    remix_interleaved_to_channels, AudioDecoder, AudioEngine, AudioError, OutputSpec,
-    PlaybackState, StreamingResampler,
+    remix_interleaved_to_channels, AudioDecoder, AudioEngine, AudioError, HeadlessSinkHandle,
+    OutputSpec, PlaybackState, StreamingResampler,
 };
 use music_core::AudioFormat;
 
@@ -45,6 +45,29 @@ fn rms(samples: &[f32]) -> f32 {
     }
     let sum_sq: f64 = samples.iter().map(|&s| (s as f64) * (s as f64)).sum();
     (sum_sq / samples.len() as f64).sqrt() as f32
+}
+
+/// Largest jump between consecutive samples on channel 0. A click is a jump far larger than
+/// a smooth tone ever makes (440 Hz at full scale moves < 0.06 per sample at 48 kHz).
+fn max_step(interleaved: &[f32], channels: usize) -> f32 {
+    interleaved
+        .iter()
+        .step_by(channels.max(1))
+        .zip(interleaved.iter().step_by(channels.max(1)).skip(1))
+        .map(|(a, b)| (b - a).abs())
+        .fold(0.0, f32::max)
+}
+
+/// Pulls output the way a device would until the engine stops the sink after its fade-out.
+fn render_until_sink_stops(sink: &HeadlessSinkHandle) -> Vec<f32> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut rendered = Vec::new();
+    while sink.is_running() {
+        assert!(Instant::now() < deadline, "sink never stopped after the fade-out");
+        rendered.extend_from_slice(&sink.pull_frames(480));
+        thread::sleep(Duration::from_millis(1));
+    }
+    rendered
 }
 
 fn collect_decoded_window(decoder: &mut AudioDecoder, target_secs: f64) -> (Vec<f32>, f64, u32, usize) {
@@ -283,10 +306,23 @@ fn headless_engine_transport_transitions_seek_volume_speed_and_eof() {
         snap_playing.position_secs
     );
 
-    // Pause freezes position and outputs silence.
+    // Pause fades out instead of cutting off, stops the device once silent, then stays silent.
     engine.pause().expect("pause");
     assert_eq!(engine.state(), PlaybackState::Paused);
-    assert!(!sink.is_running());
+    let fade_out = render_until_sink_stops(&sink);
+    assert!(
+        rms(&fade_out[..960]) > 0.05,
+        "pause must fade out rather than cut straight to silence"
+    );
+    assert_eq!(
+        rms(&fade_out[fade_out.len() - 960..]),
+        0.0,
+        "output must be silent before the device is stopped"
+    );
+    let mut around_pause = played_initial.clone();
+    around_pause.extend_from_slice(&fade_out);
+    let step = max_step(&around_pause, 2);
+    assert!(step < 0.03, "fade-in and pause must be click-free, max step {step:.4}");
     let paused_block = sink.pull_frames(480);
     assert_eq!(rms(&paused_block), 0.0, "paused output must be silent");
 
@@ -348,10 +384,14 @@ fn headless_engine_transport_transitions_seek_volume_speed_and_eof() {
         "replay after EOF should restart at 0.0s (440 Hz), got 440={mag_440_replay:.4}, 880={mag_880_replay:.4}"
     );
 
-    // Stop resets position to 0.0 and pauses sink.
+    // Stop resets position to 0.0 and pauses sink after fading out.
     engine.stop().expect("stop");
     assert_eq!(engine.state(), PlaybackState::Stopped);
     assert_eq!(engine.snapshot().position_secs, 0.0);
+    let mut around_stop = replay_buf.clone();
+    around_stop.extend_from_slice(&render_until_sink_stops(&sink));
+    let step = max_step(&around_stop, 2);
+    assert!(step < 0.03, "stop must be click-free, max step {step:.4}");
     assert!(!sink.is_running());
 }
 
@@ -367,10 +407,18 @@ fn live_seek_while_playing_discards_stale_chunks_immediately() {
         engine.load_file(fixture_path(file)).expect("load track");
         engine.play().expect("start playback");
 
-        // Let the ring buffer fill with initial 440 Hz audio and pull a small slice.
+        // Let the ring buffer fill with initial 440 Hz audio and pull a small slice the way a
+        // device does (the previous track's leftover audio fades out first).
         thread::sleep(Duration::from_millis(20));
-        let pre_seek = sink.pull_frames(2400);
-        assert!(rms(&pre_seek) > 0.1, "{file}: pre-seek playback should be audible");
+        let mut pre_seek = Vec::new();
+        for _ in 0..10 {
+            pre_seek.extend_from_slice(&sink.pull_frames(480));
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            rms(&pre_seek[4800..]) > 0.1,
+            "{file}: pre-seek playback should be audible"
+        );
 
         // Seek live while still playing to 1.35s (880 Hz region).
         let target = engine.seek(1.35).expect("live seek");
@@ -383,7 +431,12 @@ fn live_seek_while_playing_discards_stale_chunks_immediately() {
             thread::sleep(Duration::from_millis(2));
         }
 
-        let steady = &post_seek[2400..];
+        let mut around_seek = pre_seek.clone();
+        around_seek.extend_from_slice(&post_seek);
+        let step = max_step(&around_seek, 2);
+        assert!(step < 0.06, "{file}: live seek must fade, not click (max step {step:.4})");
+
+        let steady = &post_seek[4800..];
         let mag_440 = frequency_magnitude(steady, 2, 48_000, 440.0);
         let mag_880 = frequency_magnitude(steady, 2, 48_000, 880.0);
         assert!(
@@ -399,6 +452,7 @@ fn live_seek_while_playing_discards_stale_chunks_immediately() {
         );
 
         engine.stop().expect("stop");
+        render_until_sink_stops(&sink);
     }
 }
 
@@ -446,7 +500,7 @@ fn async_load_returns_immediately_and_autoplays_once_opened() {
     let snap = wait_for_completed_load(&engine, missing);
     assert!(snap.completed_load_error.is_some());
     assert_eq!(snap.state, PlaybackState::Stopped);
-    assert!(!sink.is_running());
+    render_until_sink_stops(&sink);
 }
 
 #[test]
@@ -562,6 +616,7 @@ fn nonblocking_transport_reports_intended_state_and_settles() {
     let deadline = Instant::now() + Duration::from_secs(5);
     while sink.is_running() {
         assert!(Instant::now() < deadline, "pause never applied");
+        let _ = sink.pull_frames(480);
         thread::sleep(Duration::from_millis(2));
     }
     assert_eq!(engine.snapshot().state, PlaybackState::Paused);

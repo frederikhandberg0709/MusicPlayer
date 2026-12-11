@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ringbuf::traits::{Producer, Split};
 use ringbuf::{HeapProd, HeapRb};
@@ -17,6 +17,14 @@ use crate::audio::output::{
 use crate::audio::resample::{remix_interleaved_to_channels, StreamingResampler};
 use crate::audio::AudioError;
 use crate::eq::EqProfile;
+
+/// Longest the worker waits for the output callback to report the fade-out finished before
+/// stopping the device anyway (the callback may not be running, e.g. after a device error).
+const OUTPUT_STOP_TIMEOUT: Duration = Duration::from_millis(500);
+/// How often the idle worker checks whether the fade-out has finished.
+const OUTPUT_STOP_POLL: Duration = Duration::from_millis(5);
+/// Longest shutdown waits for a fade-out, so quitting stays quick.
+const SHUTDOWN_FADE_TIMEOUT: Duration = Duration::from_millis(150);
 
 /// Transport state of the audio playback engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -649,6 +657,10 @@ struct AudioWorker {
     epoch: u64,
     decoder_eof: bool,
     eof_reached: bool,
+    /// Whether the output device is started (it keeps running while a fade-out plays).
+    sink_running: bool,
+    /// Pending device stop: the `idle_request` the callback must acknowledge, and a deadline.
+    pending_sink_stop: Option<(u64, Instant)>,
 }
 
 impl AudioWorker {
@@ -684,6 +696,8 @@ impl AudioWorker {
             epoch: 1,
             decoder_eof: false,
             eof_reached: false,
+            sink_running: false,
+            pending_sink_stop: None,
         }
     }
 
@@ -716,6 +730,20 @@ impl AudioWorker {
                             Err(mpsc::RecvTimeoutError::Timeout) => {}
                             Err(mpsc::RecvTimeoutError::Disconnected) => return,
                         }
+                    }
+                }
+            } else if self.pending_sink_stop.is_some() {
+                // Paused or Stopped while the fade-out plays: stop the device once it is silent.
+                self.poll_sink_stop();
+                if self.pending_sink_stop.is_some() {
+                    match cmd_rx.recv_timeout(OUTPUT_STOP_POLL) {
+                        Ok(cmd) => {
+                            if !self.handle_command(cmd) {
+                                return;
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
                     }
                 }
             } else {
@@ -791,8 +819,15 @@ impl AudioWorker {
                 let _ = reply.send(res);
             }
             EngineCommand::Shutdown => {
-                self.atomics.playing.store(false, Ordering::Release);
+                // Let a playing track fade out briefly instead of cutting it off.
+                self.release_output();
+                let deadline = Instant::now() + SHUTDOWN_FADE_TIMEOUT;
+                while self.pending_sink_stop.is_some() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(2));
+                    self.poll_sink_stop();
+                }
                 let _ = self.sink.pause();
+                self.sink_running = false;
                 return false;
             }
         }
@@ -843,8 +878,7 @@ impl AudioWorker {
 
     /// Stops output and unloads the current track while the next one is opened off-thread.
     fn begin_load(&mut self, id: u64, autoplay: bool) {
-        self.atomics.playing.store(false, Ordering::Release);
-        let _ = self.sink.pause();
+        self.release_output();
         self.bump_epoch();
         self.decoder = None;
         self.resampler.reset(0);
@@ -907,15 +941,47 @@ impl AudioWorker {
         self.epoch = self.epoch.wrapping_add(1).max(1);
         self.atomics.active_epoch.store(self.epoch, Ordering::Release);
         self.pending_chunks.clear();
-        self.sink.flush_stale(self.epoch);
+    }
+
+    /// Stops feeding the output. The callback fades out whatever is playing, and the device
+    /// is stopped once it reports silence (see [`Self::poll_sink_stop`]): stopping it right
+    /// away would cut the waveform off mid-cycle, which is heard as a click.
+    fn release_output(&mut self) {
+        self.atomics.playing.store(false, Ordering::Release);
+        if self.sink_running {
+            let request = self.atomics.idle_request.fetch_add(1, Ordering::AcqRel) + 1;
+            self.pending_sink_stop = Some((request, Instant::now() + OUTPUT_STOP_TIMEOUT));
+        }
+    }
+
+    /// Starts the output device if needed and cancels a pending stop.
+    fn ensure_output_running(&mut self) -> Result<(), AudioError> {
+        self.pending_sink_stop = None;
+        if !self.sink_running {
+            self.sink.play()?;
+            self.sink_running = true;
+        }
+        Ok(())
+    }
+
+    /// Stops the device once the callback has rendered enough silence after a fade-out.
+    fn poll_sink_stop(&mut self) {
+        let Some((request, deadline)) = self.pending_sink_stop else {
+            return;
+        };
+        if self.atomics.silent_ack.load(Ordering::Acquire) >= request || Instant::now() >= deadline
+        {
+            let _ = self.sink.pause();
+            self.sink_running = false;
+            self.pending_sink_stop = None;
+        }
     }
 
     fn load_decoder(
         &mut self,
         result: Result<AudioDecoder, AudioError>,
     ) -> Result<TrackAudioInfo, AudioError> {
-        self.atomics.playing.store(false, Ordering::Release);
-        let _ = self.sink.pause();
+        self.release_output();
         self.bump_epoch();
         self.set_state(PlaybackState::Stopped);
 
@@ -965,8 +1031,9 @@ impl AudioWorker {
 
         // Pre-fill ring buffer before enabling output playback for glitch-free start.
         self.pump_audio();
+        self.ensure_output_running()?;
+        // The callback fades in from silence.
         self.atomics.playing.store(true, Ordering::Release);
-        self.sink.play()?;
         self.set_state(PlaybackState::Playing);
         self.set_error(None);
         Ok(())
@@ -976,15 +1043,13 @@ impl AudioWorker {
         if self.state != PlaybackState::Playing {
             return Ok(());
         }
-        self.atomics.playing.store(false, Ordering::Release);
-        self.sink.pause()?;
+        self.release_output();
         self.set_state(PlaybackState::Paused);
         Ok(())
     }
 
     fn stop_playback(&mut self) -> Result<(), AudioError> {
-        self.atomics.playing.store(false, Ordering::Release);
-        let _ = self.sink.pause();
+        self.release_output();
         self.bump_epoch();
         self.resampler.reset(0);
         self.decoder_eof = false;
@@ -1172,8 +1237,7 @@ impl AudioWorker {
             && self.pending_chunks.is_empty()
             && self.atomics.eof_epoch.load(Ordering::Acquire) == self.epoch
         {
-            self.atomics.playing.store(false, Ordering::Release);
-            let _ = self.sink.pause();
+            self.release_output();
             if let Some(total_frames) = self.decoder.as_ref().and_then(|d| d.info().total_frames) {
                 self.atomics
                     .played_source_frame

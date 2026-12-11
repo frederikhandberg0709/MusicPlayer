@@ -191,6 +191,11 @@ pub struct SharedOutputAtomics {
     pub speed_bits: AtomicU64,
     pub played_source_frame: AtomicU64,
     pub eof_epoch: AtomicU64,
+    /// Bumped by the transport worker each time it asks the output to fade to silence.
+    pub idle_request: AtomicU64,
+    /// Latest `idle_request` the output callback has answered with sustained silence; once it
+    /// matches, the device can be stopped without cutting off audible samples.
+    pub silent_ack: AtomicU64,
     pub eq: SharedEqAtomics,
 }
 
@@ -203,6 +208,8 @@ impl SharedOutputAtomics {
             speed_bits: AtomicU64::new(1.0_f64.to_bits()),
             played_source_frame: AtomicU64::new(0),
             eof_epoch: AtomicU64::new(0),
+            idle_request: AtomicU64::new(0),
+            silent_ack: AtomicU64::new(0),
             eq: SharedEqAtomics::new(),
         }
     }
@@ -243,7 +250,26 @@ impl Default for SharedOutputAtomics {
     }
 }
 
+/// Fade-out length when pausing or stopping.
+pub const PAUSE_FADE_SECS: f32 = 0.040;
+/// Fade-in length when playback starts or resumes, and after a seek or track change.
+pub const RESUME_FADE_SECS: f32 = 0.030;
+/// Fade-out length of the old audio when seeking or switching tracks (kept short so the
+/// new position starts promptly).
+pub const SWITCH_FADE_SECS: f32 = 0.012;
+/// Time a full-scale volume change is spread over.
+const VOLUME_RAMP_SECS: f32 = 0.010;
+/// Silence the callback must render after a fade-out before it reports the output idle. By
+/// then the device has played the fade itself, so stopping it cannot truncate audible samples.
+pub const SILENCE_BEFORE_STOP_SECS: f32 = 0.050;
+
 /// Real-time audio callback consumer.
+///
+/// Every transport change is faded instead of cut: pausing fades out over [`PAUSE_FADE_SECS`]
+/// (still reading audio so the fade has samples to shape), resuming fades in over
+/// [`RESUME_FADE_SECS`], and audio left over from before a seek or track change fades out over
+/// [`SWITCH_FADE_SECS`] before it is dropped. A sample-level jump to or from silence is what
+/// makes an audible click.
 ///
 /// **Real-time invariants:** zero locks, zero heap allocations, zero syscalls.
 pub struct AudioOutputConsumer {
@@ -252,7 +278,17 @@ pub struct AudioOutputConsumer {
     channels: usize,
     current_chunk: Option<AudioChunk>,
     chunk_offset: usize,
-    current_gain: f32,
+    /// Linear transport fade position in `0.0..=1.0`; the applied gain is `fade_curve(fade_pos)`.
+    fade_pos: f32,
+    fade_in_step: f32,
+    pause_fade_step: f32,
+    switch_fade_step: f32,
+    /// Smoothed master volume.
+    volume_gain: f32,
+    volume_step: f32,
+    /// Consecutive silent frames rendered (saturating).
+    silent_frames: u32,
+    silence_ack_frames: u32,
     eq: TenBandEqProcessor,
     applied_eq_generation: u64,
 }
@@ -271,21 +307,35 @@ impl AudioOutputConsumer {
         eq.set_targets(preamp, &freqs, &gains, &qs, bypassed);
         eq.snap_parameters();
 
+        let rate = sample_rate.max(1) as f32;
+        let step_for = |secs: f32| 1.0 / (secs * rate).max(1.0);
+        let volume_gain = atomics.volume();
+
         Self {
             cons,
             atomics,
             channels: ch,
             current_chunk: None,
             chunk_offset: 0,
-            current_gain: 0.0,
+            fade_pos: 0.0,
+            fade_in_step: step_for(RESUME_FADE_SECS),
+            pause_fade_step: step_for(PAUSE_FADE_SECS),
+            switch_fade_step: step_for(SWITCH_FADE_SECS),
+            volume_gain,
+            volume_step: step_for(VOLUME_RAMP_SECS),
+            silent_frames: 0,
+            silence_ack_frames: (SILENCE_BEFORE_STOP_SECS * rate).ceil() as u32,
             eq,
             applied_eq_generation: eq_gen,
         }
     }
 
     /// Fills `output` with interleaved `f32` samples processed through the real-time 10-band EQ
-    /// and scaled by smoothly ramped master volume.
+    /// and scaled by the transport fade and smoothly ramped master volume.
     pub fn render_into_f32(&mut self, output: &mut [f32]) {
+        // Read the idle request before `playing`: the worker clears `playing` before bumping the
+        // request, so seeing a new request guarantees seeing the paused state that goes with it.
+        let idle_request = self.atomics.idle_request.load(Ordering::Acquire);
         let target_epoch = self.atomics.active_epoch.load(Ordering::Acquire);
         let is_playing = self.atomics.playing.load(Ordering::Acquire);
         let target_vol = self.atomics.volume();
@@ -298,44 +348,67 @@ impl AudioOutputConsumer {
             self.applied_eq_generation = eq_gen;
         }
 
-        // Always discard stale chunks from previous seeks/stops/tracks immediately.
-        self.discard_stale_chunks(target_epoch);
-
-        if !is_playing {
-            // Smoothly ramp gain to 0 to avoid clicks when pausing or stopping.
-            self.fill_silence_ramped(output);
-            return;
-        }
-
-        // Smooth gain step per frame (~4 ms full-scale ramp at 48 kHz) eliminates clicks/pops.
-        const GAIN_STEP_PER_FRAME: f32 = 0.005;
-
         let ch_count = self.channels;
         let frames = output.len() / ch_count;
         let mut latest_source_frame: Option<u64> = None;
 
         for frame_idx in 0..frames {
-            let base = frame_idx * ch_count;
-            if let Some((chunk_frame_pos, mut sample_slice)) = self.next_frame_samples(target_epoch) {
-                latest_source_frame = Some(chunk_frame_pos);
-                self.eq.process_frame(&mut sample_slice);
-                self.current_gain = approach(self.current_gain, target_vol, GAIN_STEP_PER_FRAME);
-                let gain = self.current_gain;
-                for ch in 0..ch_count {
-                    output[base + ch] = (sample_slice[ch] * gain).clamp(-1.0, 1.0);
-                }
+            let out = &mut output[frame_idx * ch_count..(frame_idx + 1) * ch_count];
+
+            if self.fade_pos == 0.0 {
+                // Silent, so audio from before a seek/track change can be dropped without a cut,
+                // and a volume change needs no ramp.
+                self.drop_stale_chunks(target_epoch);
+                self.volume_gain = target_vol;
+            }
+
+            let Some(epoch) = self.peek_epoch(target_epoch) else {
+                // Underrun or EOF: nothing left to fade.
+                self.fade_pos = 0.0;
+                self.write_silence(out);
+                continue;
+            };
+
+            let stale = epoch < target_epoch;
+            let (target, step) = if stale {
+                (0.0, self.switch_fade_step)
+            } else if is_playing {
+                (1.0, self.fade_in_step)
             } else {
-                // Buffer underrun or EOF reached: ramp smoothly to silence.
-                self.current_gain = approach(self.current_gain, 0.0, GAIN_STEP_PER_FRAME);
-                for ch in 0..ch_count {
-                    output[base + ch] = 0.0;
-                }
+                (0.0, self.pause_fade_step)
+            };
+
+            if target == 0.0 && self.fade_pos == 0.0 {
+                // Paused and fully faded out: hold the read position.
+                self.write_silence(out);
+                continue;
+            }
+
+            let (source_frame, mut frame) = self.take_frame(target_epoch);
+            if !stale {
+                latest_source_frame = Some(source_frame);
+            }
+            self.eq.process_frame(&mut frame);
+            self.fade_pos = approach(self.fade_pos, target, step);
+            self.volume_gain = approach(self.volume_gain, target_vol, self.volume_step);
+            let gain = fade_curve(self.fade_pos) * self.volume_gain;
+            for (ch, sample) in out.iter_mut().enumerate() {
+                *sample = (frame.get(ch).copied().unwrap_or(0.0) * gain).clamp(-1.0, 1.0);
+            }
+            if gain != 0.0 {
+                self.silent_frames = 0;
+            } else {
+                self.silent_frames = self.silent_frames.saturating_add(1);
             }
         }
 
         // Zero any trailing partial frame (defensive).
         for sample in &mut output[frames * ch_count..] {
             *sample = 0.0;
+        }
+
+        if !is_playing && self.silent_frames >= self.silence_ack_frames {
+            self.atomics.silent_ack.store(idle_request, Ordering::Release);
         }
 
         self.atomics
@@ -350,102 +423,83 @@ impl AudioOutputConsumer {
         }
     }
 
-    pub(crate) fn discard_stale_chunks(&mut self, target_epoch: u64) {
+    #[inline]
+    fn write_silence(&mut self, out: &mut [f32]) {
+        out.fill(0.0);
+        self.silent_frames = self.silent_frames.saturating_add(1);
+    }
+
+    /// Drops queued chunks from earlier epochs (seeks, stops, track changes).
+    fn drop_stale_chunks(&mut self, target_epoch: u64) {
         let mut flushed_any = false;
-        if let Some(ref chunk) = self.current_chunk {
-            if chunk.epoch < target_epoch {
-                self.current_chunk = None;
-                self.chunk_offset = 0;
-                self.current_gain = 0.0;
-                flushed_any = true;
+        while let Some(epoch) = self.peek_epoch(target_epoch) {
+            if epoch >= target_epoch {
+                break;
             }
+            self.current_chunk = None;
+            self.chunk_offset = 0;
+            flushed_any = true;
         }
-
-        while self.current_chunk.is_none() {
-            match self.cons.try_pop() {
-                Some(chunk) if chunk.epoch < target_epoch => {
-                    flushed_any = true;
-                    continue;
-                }
-                Some(chunk) => {
-                    self.current_chunk = Some(chunk);
-                    self.chunk_offset = 0;
-                    break;
-                }
-                None => break,
-            }
-        }
-
         if flushed_any {
             self.eq.reset_state();
         }
     }
 
-    fn next_frame_samples(&mut self, target_epoch: u64) -> Option<(u64, [f32; MAX_DSP_CHANNELS])> {
-        let ch_count = self.channels.min(MAX_DSP_CHANNELS);
-
+    /// Makes `current_chunk` the next chunk with samples left and returns its epoch, or `None`
+    /// when nothing is queued or the current epoch's EOF marker was reached.
+    fn peek_epoch(&mut self, target_epoch: u64) -> Option<u64> {
         loop {
             if self.current_chunk.is_none() {
-                match self.cons.try_pop() {
-                    Some(chunk) if chunk.epoch < target_epoch => continue,
-                    Some(chunk) => {
-                        self.current_chunk = Some(chunk);
-                        self.chunk_offset = 0;
-                    }
-                    None => return None,
-                }
+                self.current_chunk = Some(self.cons.try_pop()?);
+                self.chunk_offset = 0;
             }
-
             let chunk = self.current_chunk.as_ref()?;
             if self.chunk_offset + self.channels <= chunk.len {
-                let mut frame = [0.0_f32; 8];
-                for ch in 0..ch_count {
-                    frame[ch] = chunk.samples[self.chunk_offset + ch];
-                }
-                self.chunk_offset += self.channels;
-
-                let progress_num = self.chunk_offset as u64;
-                let progress_den = chunk.len.max(1) as u64;
-                let span = chunk
-                    .end_source_frame
-                    .saturating_sub(chunk.start_source_frame);
-                let interpolated_frame =
-                    chunk.start_source_frame + (span * progress_num) / progress_den;
-
-                let finished_chunk = self.chunk_offset + self.channels > chunk.len;
-                let chunk_is_eof = chunk.is_eof;
-                let chunk_epoch = chunk.epoch;
-
-                if finished_chunk {
-                    self.current_chunk = None;
-                    self.chunk_offset = 0;
-                    if chunk_is_eof {
-                        self.atomics.eof_epoch.store(chunk_epoch, Ordering::Release);
-                    }
-                }
-
-                return Some((interpolated_frame, frame));
+                return Some(chunk.epoch);
             }
 
             // Empty or EOF-only chunk.
-            let chunk_is_eof = chunk.is_eof;
-            let chunk_epoch = chunk.epoch;
-            let end_frame = chunk.end_source_frame;
+            let (is_eof, epoch, end_frame) = (chunk.is_eof, chunk.epoch, chunk.end_source_frame);
             self.current_chunk = None;
             self.chunk_offset = 0;
-            if chunk_is_eof {
+            if is_eof && epoch >= target_epoch {
                 self.atomics
                     .played_source_frame
                     .store(end_frame, Ordering::Release);
-                self.atomics.eof_epoch.store(chunk_epoch, Ordering::Release);
+                self.atomics.eof_epoch.store(epoch, Ordering::Release);
                 return None;
             }
         }
     }
 
-    fn fill_silence_ramped(&mut self, output: &mut [f32]) {
-        self.current_gain = 0.0;
-        output.fill(0.0);
+    /// Reads one frame from `current_chunk`, which [`Self::peek_epoch`] must have filled.
+    fn take_frame(&mut self, target_epoch: u64) -> (u64, [f32; MAX_DSP_CHANNELS]) {
+        let ch_count = self.channels.min(MAX_DSP_CHANNELS);
+        let mut frame = [0.0_f32; MAX_DSP_CHANNELS];
+        let Some(chunk) = self.current_chunk.as_ref() else {
+            return (0, frame);
+        };
+        frame[..ch_count]
+            .copy_from_slice(&chunk.samples[self.chunk_offset..self.chunk_offset + ch_count]);
+        self.chunk_offset += self.channels;
+
+        let progress_num = self.chunk_offset as u64;
+        let progress_den = chunk.len.max(1) as u64;
+        let span = chunk
+            .end_source_frame
+            .saturating_sub(chunk.start_source_frame);
+        let interpolated_frame = chunk.start_source_frame + (span * progress_num) / progress_den;
+
+        if self.chunk_offset + self.channels > chunk.len {
+            let (is_eof, epoch) = (chunk.is_eof, chunk.epoch);
+            self.current_chunk = None;
+            self.chunk_offset = 0;
+            if is_eof && epoch >= target_epoch {
+                self.atomics.eof_epoch.store(epoch, Ordering::Release);
+            }
+        }
+
+        (interpolated_frame, frame)
     }
 }
 
@@ -460,13 +514,19 @@ fn approach(current: f32, target: f32, max_delta: f32) -> f32 {
     }
 }
 
+/// Raised-cosine-like S-curve (smoothstep): zero slope at both ends, so a fade neither starts
+/// nor ends with a kink, and it is cheap enough to evaluate per frame.
+#[inline]
+fn fade_curve(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// Abstract audio output sink implemented by `CpalSink` (real hardware) and `HeadlessSink` (tests).
 pub trait AudioSink: Send {
     fn spec(&self) -> OutputSpec;
     fn play(&mut self) -> Result<(), AudioError>;
     fn pause(&mut self) -> Result<(), AudioError>;
-    /// Optional hook to discard stale ring-buffer chunks synchronously when the sink is driven manually.
-    fn flush_stale(&mut self, _target_epoch: u64) {}
 }
 
 /// Cross-platform low-latency audio output sink backed by `cpal`.
@@ -582,7 +642,6 @@ impl AudioSink for CpalSink {
 pub struct HeadlessSink {
     spec: OutputSpec,
     running: Arc<AtomicBool>,
-    consumer: Arc<Mutex<AudioOutputConsumer>>,
 }
 
 /// Test handle for pulling rendered audio samples from a [`HeadlessSink`].
@@ -609,16 +668,9 @@ impl HeadlessSink {
         let handle = HeadlessSinkHandle {
             spec,
             running: Arc::clone(&running),
-            consumer: Arc::clone(&consumer),
+            consumer,
         };
-        (
-            Self {
-                spec,
-                running,
-                consumer,
-            },
-            handle,
-        )
+        (Self { spec, running }, handle)
     }
 }
 
@@ -635,12 +687,6 @@ impl AudioSink for HeadlessSink {
     fn pause(&mut self) -> Result<(), AudioError> {
         self.running.store(false, Ordering::Release);
         Ok(())
-    }
-
-    fn flush_stale(&mut self, target_epoch: u64) {
-        if let Ok(mut consumer) = self.consumer.lock() {
-            consumer.discard_stale_chunks(target_epoch);
-        }
     }
 }
 
