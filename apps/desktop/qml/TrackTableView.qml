@@ -265,6 +265,8 @@ Item {
             Layout.fillHeight: true
             Layout.topMargin: root.isCompact ? 0 : 6
             clip: true
+            // Breathing room under the last item, which scrolls up to the transport bar
+            bottomMargin: 16
             spacing: root.isCompact ? 4 : 2
             cacheBuffer: 960
             reuseItems: true

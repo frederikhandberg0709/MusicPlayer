@@ -983,7 +983,7 @@ ApplicationWindow {
                     anchors.leftMargin: window.isCompact ? 12 : 32
                     anchors.rightMargin: window.isCompact ? 12 : 28
                     anchors.topMargin: window.isCompact ? 12 : 26
-                    anchors.bottomMargin: window.isCompact ? 8 : 12
+                    // No bottom margin: lists scroll right up to the transport bar's top border
                     spacing: 14
 
                     // Inline error banner
@@ -1105,6 +1105,8 @@ ApplicationWindow {
                             visible: player.libraryTrackCount === 0
                             Layout.fillWidth: true
                             Layout.fillHeight: true
+                            // A card, not a scroller: keep it off the transport bar
+                            Layout.bottomMargin: window.isCompact ? 8 : 12
                             radius: theme.radiusLg
                             color: theme.bgChip
                             border.color: theme.borderGlass
@@ -1200,6 +1202,8 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             clip: true
+                            // Breathing room under the last item, which scrolls up to the transport bar
+                            bottomMargin: 16
                             cellWidth: window.isCompact ? Math.floor(width / 2) : Math.floor(width / Math.max(1, Math.floor(width / 196)))
                             cellHeight: cellWidth + 64
                             model: window.albumsModel
@@ -1296,6 +1300,8 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             clip: true
+                            // Breathing room under the last item, which scrolls up to the transport bar
+                            bottomMargin: 16
                             cellWidth: window.isCompact ? Math.floor(width / 2) : Math.floor(width / Math.max(1, Math.floor(width / 196)))
                             cellHeight: cellWidth + 64
                             model: window.artistsModel

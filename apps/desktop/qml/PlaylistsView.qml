@@ -548,6 +548,8 @@ Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
+                    // Breathing room under the last item, which scrolls up to the transport bar
+                    bottomMargin: 16
                     spacing: root.stacked ? 6 : 4
                     cacheBuffer: 960
                     model: root.playlistsModel
@@ -854,6 +856,8 @@ Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
+                    // Breathing room under the last item, which scrolls up to the transport bar
+                    bottomMargin: 16
                     spacing: 4
                     cacheBuffer: 960
                     model: root.selectedPlaylistTracks

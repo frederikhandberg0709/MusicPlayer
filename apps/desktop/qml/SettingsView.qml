@@ -88,6 +88,8 @@ Item {
             id: settingsFlick
             contentWidth: width
             contentHeight: settingsContent.implicitHeight
+            // Breathing room under the last item, which scrolls up to the transport bar
+            bottomMargin: 16
             flickableDirection: Flickable.VerticalFlick
             boundsBehavior: Flickable.StopAtBounds
             rebound: Transition { NumberAnimation { properties: "x,y"; duration: 420; easing.type: Easing.OutQuint } }
