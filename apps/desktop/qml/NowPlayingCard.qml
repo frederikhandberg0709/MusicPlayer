@@ -158,35 +158,40 @@ ColumnLayout {
         }
     }
 
-    Label {
+    // One line each; text too long to fit glides sideways between soft edges.
+    MarqueeLabel {
         Layout.fillWidth: true
         Layout.topMargin: 16
+        horizontalAlignment: Text.AlignLeft
+        fadeWidth: 20
+        gap: 44
         text: root.player.hasTrack ? root.player.currentTitle : qsTr("Nothing playing")
         color: root.theme.textPrimary
         font.pixelSize: 17
         font.weight: Font.Bold
-        wrapMode: Text.Wrap
-        maximumLineCount: 2
-        elide: Text.ElideRight
     }
 
-    Label {
+    MarqueeLabel {
         Layout.fillWidth: true
         Layout.topMargin: 3
+        horizontalAlignment: Text.AlignLeft
+        fadeWidth: 16
+        gap: 36
         text: root.player.hasTrack ? root.player.currentArtist : qsTr("Pick a song and let it glow.")
         color: root.player.hasTrack ? root.theme.textSecondary : root.theme.textMuted
         font.pixelSize: 13
         font.weight: Font.Medium
-        elide: Text.ElideRight
     }
 
-    Label {
+    MarqueeLabel {
         Layout.fillWidth: true
         Layout.topMargin: 2
         visible: root.player.hasTrack && root.player.currentAlbum.length > 0
+        horizontalAlignment: Text.AlignLeft
+        fadeWidth: 16
+        gap: 36
         text: root.player.currentAlbum
         color: root.theme.textMuted
         font.pixelSize: 12
-        elide: Text.ElideRight
     }
 }

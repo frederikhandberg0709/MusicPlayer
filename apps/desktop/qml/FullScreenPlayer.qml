@@ -227,6 +227,56 @@ Rectangle {
         syncCards()
     }
 
+    // ── Wheel capture ──
+    // Qt sends each scroll event to whatever is under the pointer. A swipe down drags the
+    // player down with it, uncovering the top of the window, so once the player slid below
+    // the pointer the rest of the swipe would scroll the view underneath (e.g. the Library
+    // list). After the lift, the fingers' inertia (or more mouse-wheel ticks) would do the
+    // same while the player settles or after it has closed.
+    //
+    // So while a scroll gesture belongs to the player, Main.qml lays a wheel-only layer over
+    // the whole window and hands its events to routeWheel(): live gesture events go to the
+    // player's own handler, leftovers after a vertical swipe are swallowed.
+    property bool absorbingWheel: false
+    readonly property bool capturingWheel: absorbingWheel
+        || (open && (gestureArea.wheelTouching || gestureArea.wheelAxis !== ""))
+
+    function routeWheel(wheel) {
+        if (absorbingWheel)
+            absorbWheel(wheel)
+        else
+            gestureArea.handleWheel(wheel)
+    }
+
+    function startAbsorbingWheel() {
+        absorbingWheel = true
+        absorbIdle.restart()
+    }
+
+    function absorbWheel(wheel) {
+        // A new touch on the trackpad is a new gesture: it goes through.
+        if (wheel.phase === Qt.ScrollBegin) {
+            absorbingWheel = false
+            absorbIdle.stop()
+            wheel.accepted = false
+            return
+        }
+        wheel.accepted = true
+        if (wheel.phase === Qt.ScrollEnd) {
+            absorbingWheel = false
+            absorbIdle.stop()
+        } else {
+            absorbIdle.restart()
+        }
+    }
+
+    Timer {
+        id: absorbIdle
+        // Inertia events come every frame; a pause this long means the gesture is over.
+        interval: 300
+        onTriggered: root.absorbingWheel = false
+    }
+
     function settleDismissTo(target, velocity, shouldClose) {
         var distance = Math.abs(target - dragDismissY)
         var speed = Math.abs(velocity)
@@ -526,9 +576,11 @@ Rectangle {
             if (prevAxis === "x" && root.swipeX !== 0) {
                 root.releaseSwipe(v.x)
             } else if (prevAxis === "y" && root.dragDismissY !== 0) {
-                if (root.dragDismissY > root.dismissThreshold || (v.y > 500 && root.dragDismissY > 24))
+                // The player is not under the pointer for the rest of this gesture's inertia.
+                root.startAbsorbingWheel()
+                if (root.dragDismissY > root.dismissThreshold || (v.y > 500 && root.dragDismissY > 24)) {
                     root.settleDismissTo(root.parent ? root.parent.height : root.height, v.y, true)
-                else
+                } else
                     root.settleDismissTo(0, v.y, false)
             }
             // A cover caught mid-settle by fingers that then didn't swipe sideways.
@@ -536,7 +588,11 @@ Rectangle {
                 root.releaseSwipe(0)
         }
 
-        onWheel: function(wheel) {
+        onWheel: function(wheel) { handleWheel(wheel) }
+
+        // Also called by Main.qml's wheel capture layer (see `capturingWheel`); uses only the
+        // deltas, never the pointer position.
+        function handleWheel(wheel) {
             if (pressed || !root.open) {
                 wheel.accepted = false
                 return
@@ -623,6 +679,7 @@ Rectangle {
                 if (!phased && root.dragDismissY > root.dismissThreshold) {
                     wheelLocked = true
                     wheelRawY = 0
+                    root.startAbsorbingWheel()
                     var targetY = root.parent ? root.parent.height : root.height
                     root.settleDismissTo(targetY, 1200, true)
                 }

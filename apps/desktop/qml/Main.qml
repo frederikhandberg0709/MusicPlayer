@@ -1819,6 +1819,18 @@ ApplicationWindow {
     }
 
     // PULL-UP FULL-SCREEN NOW PLAYING PLAYER OVERLAY
+    // While a scroll gesture belongs to the full-screen player (a swipe down to dismiss moves
+    // the player out from under the pointer), every scroll event goes to the player instead of
+    // the view underneath. Wheel only: clicks and hovers pass through.
+    MouseArea {
+        anchors.fill: parent
+        z: 60
+        enabled: fullScreenPlayer.capturingWheel
+        visible: enabled
+        acceptedButtons: Qt.NoButton
+        onWheel: function(wheel) { fullScreenPlayer.routeWheel(wheel) }
+    }
+
     FullScreenPlayer {
         id: fullScreenPlayer
         anchors.left: parent.left
