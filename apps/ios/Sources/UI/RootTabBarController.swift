@@ -32,7 +32,7 @@ final class RootTabBarController: UITabBarController {
 
         apply(state: PlayerStore.shared.state)
         observerToken = PlayerStore.shared.addObserver { [weak self] changes in
-            if changes.intersects([.state, .track, .theme]) {
+            if changes.intersects([.state, .track, .theme, .queue]) {
                 self?.apply(state: PlayerStore.shared.state)
             }
         }
@@ -107,7 +107,7 @@ final class RootTabBarController: UITabBarController {
 
         miniPlayerBar.isHidden = !state.hasTrack
         if state.hasTrack {
-            miniPlayerBar.apply(state: state, palette: palette)
+            miniPlayerBar.apply(state: state, queue: PlayerStore.shared.queue, palette: palette)
         }
 
         if state.errorMessage.isEmpty {
@@ -119,25 +119,36 @@ final class RootTabBarController: UITabBarController {
     }
 }
 
-/// Docked mini player. Swipe the track info left for the next track in the queue,
-/// right for the previous one; tap anywhere else to expand the full player.
+/// Docked mini player. Swipe the track info left/right to move through the queue (the
+/// neighbouring track slides in with your finger), swipe up or tap to open the full player.
 private final class MiniPlayerBarView: UIView, UIGestureRecognizerDelegate {
     var onExpand: (() -> Void)?
     var onTogglePlay: (() -> Void)?
     var onNext: (() -> Void)?
     var onPrevious: (() -> Void)?
 
+    private enum PanMode { case none, horizontal, vertical }
+
     private let blurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
-    private let artworkView = ArtworkImageView()
-    private let titleLabel = UILabel()
-    private let artistLabel = UILabel()
     private let playButton = UIButton(type: .system)
-    /// Artwork + labels; this is what slides with the finger during a swipe.
+    /// Clips the carousel so neighbouring tracks stay hidden until swiped into view.
     private let trackInfoView = UIView()
+    private let previousCell = MiniPlayerTrackCell()
+    private let currentCell = MiniPlayerTrackCell()
+    private let nextCell = MiniPlayerTrackCell()
     private let swipeFeedback = UIImpactFeedbackGenerator(style: .light)
-    private var canGoNext = false
-    private var canGoPrevious = false
+
+    private var state: AppState?
+    private var palette: ThemePalette?
+    private var previousSong: Song?
+    private var nextSong: Song?
+    private var panMode: PanMode = .none
+    /// While a track-change animation runs, store updates are held back so the cells don't
+    /// jump; they're rendered once the incoming track has settled in the centre.
     private var isCommittingSwipe = false
+
+    private var canGoNext: Bool { state?.canGoNext ?? false }
+    private var canGoPrevious: Bool { state?.canGoPrevious ?? false }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -155,19 +166,6 @@ private final class MiniPlayerBarView: UIView, UIGestureRecognizerDelegate {
         blurView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(blurView)
 
-        artworkView.translatesAutoresizingMaskIntoConstraints = false
-
-        titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
-        titleLabel.lineBreakMode = .byTruncatingTail
-
-        artistLabel.font = .systemFont(ofSize: 12, weight: .regular)
-        artistLabel.lineBreakMode = .byTruncatingTail
-
-        let textStack = UIStackView(arrangedSubviews: [titleLabel, artistLabel])
-        textStack.axis = .vertical
-        textStack.spacing = 1
-        textStack.translatesAutoresizingMaskIntoConstraints = false
-
         playButton.tintColor = .white
         playButton.layer.cornerRadius = 18
         playButton.translatesAutoresizingMaskIntoConstraints = false
@@ -175,8 +173,16 @@ private final class MiniPlayerBarView: UIView, UIGestureRecognizerDelegate {
 
         trackInfoView.clipsToBounds = true
         trackInfoView.translatesAutoresizingMaskIntoConstraints = false
-        trackInfoView.addSubview(artworkView)
-        trackInfoView.addSubview(textStack)
+        for cell in [previousCell, nextCell, currentCell] {
+            cell.translatesAutoresizingMaskIntoConstraints = false
+            trackInfoView.addSubview(cell)
+            NSLayoutConstraint.activate([
+                cell.topAnchor.constraint(equalTo: trackInfoView.topAnchor),
+                cell.bottomAnchor.constraint(equalTo: trackInfoView.bottomAnchor),
+                cell.leadingAnchor.constraint(equalTo: trackInfoView.leadingAnchor),
+                cell.trailingAnchor.constraint(equalTo: trackInfoView.trailingAnchor),
+            ])
+        }
 
         let content = blurView.contentView
         content.addSubview(trackInfoView)
@@ -200,22 +206,12 @@ private final class MiniPlayerBarView: UIView, UIGestureRecognizerDelegate {
             trackInfoView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             trackInfoView.trailingAnchor.constraint(equalTo: playButton.leadingAnchor, constant: -8),
 
-            artworkView.leadingAnchor.constraint(equalTo: trackInfoView.leadingAnchor, constant: 10),
-            artworkView.centerYAnchor.constraint(equalTo: trackInfoView.centerYAnchor),
-            artworkView.widthAnchor.constraint(equalToConstant: 42),
-            artworkView.heightAnchor.constraint(equalToConstant: 42),
-
-            textStack.leadingAnchor.constraint(equalTo: artworkView.trailingAnchor, constant: 10),
-            textStack.centerYAnchor.constraint(equalTo: trackInfoView.centerYAnchor),
-            textStack.trailingAnchor.constraint(lessThanOrEqualTo: trackInfoView.trailingAnchor),
-
             playButton.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
             playButton.centerYAnchor.constraint(equalTo: content.centerYAnchor),
             playButton.widthAnchor.constraint(equalToConstant: 36),
             playButton.heightAnchor.constraint(equalToConstant: 36),
         ])
 
-        isAccessibilityElement = false
         accessibilityCustomActions = [
             UIAccessibilityCustomAction(name: "Next Track") { [weak self] _ in
                 guard let self, self.canGoNext else { return false }
@@ -227,43 +223,94 @@ private final class MiniPlayerBarView: UIView, UIGestureRecognizerDelegate {
                 self.onPrevious?()
                 return true
             },
+            UIAccessibilityCustomAction(name: "Open Player") { [weak self] _ in
+                self?.onExpand?()
+                return true
+            },
         ]
+
+        layoutCarousel(offset: 0)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
-    func apply(state: AppState, palette: ThemePalette) {
-        blurView.layer.borderColor = palette.borderGlass.cgColor
-        artworkView.configure(path: state.currentArtworkPath, cornerRadius: 8, accent: palette.accent)
-        titleLabel.text = state.currentTitle
-        titleLabel.textColor = palette.textPrimary
-        artistLabel.text = state.currentArtist
-        artistLabel.textColor = palette.textSecondary
+    func apply(state: AppState, queue: QueueState, palette: ThemePalette) {
+        self.state = state
+        self.palette = palette
+        previousSong = queue.previous
+        nextSong = queue.upNext.first ?? queue.upcoming.first
 
+        blurView.layer.borderColor = palette.borderGlass.cgColor
         playButton.backgroundColor = palette.accent
         let playSymbol = state.playing ? "pause.fill" : "play.fill"
         playButton.setImage(UIImage(systemName: playSymbol), for: .normal)
 
-        canGoNext = state.canGoNext
-        canGoPrevious = state.canGoPrevious
+        if !isCommittingSwipe {
+            renderCells()
+        }
+    }
+
+    private func renderCells() {
+        guard let state, let palette else { return }
+        currentCell.configure(
+            title: state.currentTitle, artist: state.currentArtist,
+            artworkPath: state.currentArtworkPath, palette: palette
+        )
+        previousCell.configure(song: canGoPrevious ? previousSong : nil, palette: palette)
+        nextCell.configure(song: canGoNext ? nextSong : nil, palette: palette)
     }
 
     @objc private func handleExpand() { onExpand?() }
     @objc private func handleTogglePlay() { onTogglePlay?() }
 
-    // MARK: - Swipe to change track
+    // MARK: - Carousel layout
 
-    /// Only start the pan for mostly-horizontal drags so taps and vertical scrolls pass through.
+    /// Positions the three cells for a horizontal drag of `offset` points. The outgoing track
+    /// fades as it leaves and the incoming one fades in as it arrives.
+    private func layoutCarousel(offset: CGFloat) {
+        let width = max(trackInfoView.bounds.width, 1)
+        let progress = min(abs(offset) / width, 1)
+        previousCell.transform = CGAffineTransform(translationX: offset - width, y: 0)
+        currentCell.transform = CGAffineTransform(translationX: offset, y: 0)
+        nextCell.transform = CGAffineTransform(translationX: offset + width, y: 0)
+        currentCell.alpha = 1 - progress
+        previousCell.alpha = offset > 0 ? progress : 0
+        nextCell.alpha = offset < 0 ? progress : 0
+    }
+
+    // MARK: - Gestures
+
+    /// Horizontal drags change track, upward drags open the player. Downward drags are left
+    /// alone so they never fight the list scrolling behind the bar.
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard let pan = gestureRecognizer as? UIPanGestureRecognizer else {
             return super.gestureRecognizerShouldBegin(gestureRecognizer)
         }
         guard !isCommittingSwipe else { return false }
         let velocity = pan.velocity(in: self)
-        return abs(velocity.x) > abs(velocity.y)
+        if abs(velocity.x) > abs(velocity.y) {
+            panMode = .horizontal
+            return true
+        }
+        if velocity.y < 0 {
+            panMode = .vertical
+            return true
+        }
+        return false
     }
 
     @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
+        switch panMode {
+        case .horizontal: handleHorizontalPan(pan)
+        case .vertical: handleVerticalPan(pan)
+        case .none: break
+        }
+        if pan.state == .ended || pan.state == .cancelled || pan.state == .failed {
+            panMode = .none
+        }
+    }
+
+    private func handleHorizontalPan(_ pan: UIPanGestureRecognizer) {
         let dx = pan.translation(in: self).x
         // Swiping left (dx < 0) advances; swiping right goes back.
         let allowed = dx < 0 ? canGoNext : canGoPrevious
@@ -273,20 +320,17 @@ private final class MiniPlayerBarView: UIView, UIGestureRecognizerDelegate {
             swipeFeedback.prepare()
         case .changed:
             // Rubber-band when there's nothing to skip to in that direction.
-            let offset = allowed ? dx : dx * 0.2
-            trackInfoView.transform = CGAffineTransform(translationX: offset, y: 0)
-            trackInfoView.alpha = allowed ? 1 - min(abs(dx) / bounds.width, 0.6) : 1
+            layoutCarousel(offset: allowed ? dx : dx * 0.2)
         case .ended:
             let velocityX = pan.velocity(in: self).x
-            let threshold = bounds.width * 0.25
             let flicked = abs(velocityX) > 500 && (velocityX < 0) == (dx < 0)
-            if allowed, abs(dx) > threshold || flicked {
+            if allowed, abs(dx) > trackInfoView.bounds.width * 0.3 || flicked {
                 commitSwipe(forward: dx < 0, velocityX: velocityX)
             } else {
-                resetTrackInfo(velocityX: velocityX)
+                settleCarousel(velocityX: velocityX)
             }
         case .cancelled, .failed:
-            resetTrackInfo(velocityX: 0)
+            settleCarousel(velocityX: 0)
         default:
             break
         }
@@ -295,40 +339,141 @@ private final class MiniPlayerBarView: UIView, UIGestureRecognizerDelegate {
     private func commitSwipe(forward: Bool, velocityX: CGFloat) {
         isCommittingSwipe = true
         swipeFeedback.impactOccurred()
-        let width = trackInfoView.bounds.width
-        let exitX = forward ? -width : width
 
-        UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseIn, .beginFromCurrentState]) {
-            self.trackInfoView.transform = CGAffineTransform(translationX: exitX, y: 0)
-            self.trackInfoView.alpha = 0
+        let width = trackInfoView.bounds.width
+        let target = forward ? -width : width
+        let hasIncomingPreview = forward ? nextSong != nil : previousSong != nil
+        let remaining = target - currentCell.transform.tx
+        let springVelocity = remaining == 0 ? 0 : min(abs(velocityX / remaining), 30)
+
+        // Start the track change right away so playback doesn't wait on the animation.
+        if forward { onNext?() } else { onPrevious?() }
+
+        UIView.animate(
+            withDuration: 0.4, delay: 0,
+            usingSpringWithDamping: 0.9, initialSpringVelocity: springVelocity,
+            options: [.beginFromCurrentState]
+        ) {
+            self.layoutCarousel(offset: target)
         } completion: { _ in
-            if forward { self.onNext?() } else { self.onPrevious?() }
-            // The new track's info enters from the opposite side.
-            self.trackInfoView.transform = CGAffineTransform(translationX: -exitX * 0.5, y: 0)
-            UIView.animate(
-                withDuration: 0.45, delay: 0,
-                usingSpringWithDamping: 0.85, initialSpringVelocity: 0,
-                options: [.allowUserInteraction]
-            ) {
-                self.trackInfoView.transform = .identity
-                self.trackInfoView.alpha = 1
-            } completion: { _ in
-                self.isCommittingSwipe = false
+            // The incoming cell now sits where the current one belongs: swap content and
+            // snap back to the resting layout, which looks identical.
+            self.isCommittingSwipe = false
+            self.renderCells()
+            if hasIncomingPreview {
+                self.layoutCarousel(offset: 0)
+            } else {
+                // No preview of the neighbour was available, so slide the new track in now.
+                self.layoutCarousel(offset: -target * 0.5)
+                self.currentCell.alpha = 0
+                UIView.animate(
+                    withDuration: 0.45, delay: 0,
+                    usingSpringWithDamping: 0.85, initialSpringVelocity: 0,
+                    options: [.allowUserInteraction]
+                ) {
+                    self.layoutCarousel(offset: 0)
+                }
             }
         }
     }
 
-    private func resetTrackInfo(velocityX: CGFloat) {
-        let distance = trackInfoView.transform.tx
-        let springVelocity = distance == 0 ? 0 : abs(velocityX / distance)
+    private func settleCarousel(velocityX: CGFloat) {
+        let distance = currentCell.transform.tx
+        let springVelocity = distance == 0 ? 0 : min(abs(velocityX / distance), 20)
         UIView.animate(
             withDuration: 0.4, delay: 0,
-            usingSpringWithDamping: 0.75, initialSpringVelocity: min(springVelocity, 20),
+            usingSpringWithDamping: 0.8, initialSpringVelocity: springVelocity,
             options: [.allowUserInteraction, .beginFromCurrentState]
         ) {
-            self.trackInfoView.transform = .identity
-            self.trackInfoView.alpha = 1
+            self.layoutCarousel(offset: 0)
         }
+    }
+
+    private func handleVerticalPan(_ pan: UIPanGestureRecognizer) {
+        let dy = pan.translation(in: self).y
+        switch pan.state {
+        case .changed:
+            // Lift the bar with resistance as a hint that it opens the player.
+            let lift = dy < 0 ? -pow(-dy, 0.8) : dy * 0.15
+            transform = CGAffineTransform(translationX: 0, y: lift)
+        case .ended:
+            let velocityY = pan.velocity(in: self).y
+            if dy < -40 || velocityY < -400 {
+                onExpand?()
+            }
+            settleLift()
+        case .cancelled, .failed:
+            settleLift()
+        default:
+            break
+        }
+    }
+
+    private func settleLift() {
+        UIView.animate(
+            withDuration: 0.45, delay: 0,
+            usingSpringWithDamping: 0.8, initialSpringVelocity: 0,
+            options: [.allowUserInteraction, .beginFromCurrentState]
+        ) {
+            self.transform = .identity
+        }
+    }
+}
+
+/// Artwork + title/artist, one slot of the mini player's carousel.
+private final class MiniPlayerTrackCell: UIView {
+    private let artworkView = ArtworkImageView()
+    private let titleLabel = UILabel()
+    private let artistLabel = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        artworkView.translatesAutoresizingMaskIntoConstraints = false
+
+        titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
+        titleLabel.lineBreakMode = .byTruncatingTail
+
+        artistLabel.font = .systemFont(ofSize: 12, weight: .regular)
+        artistLabel.lineBreakMode = .byTruncatingTail
+
+        let textStack = UIStackView(arrangedSubviews: [titleLabel, artistLabel])
+        textStack.axis = .vertical
+        textStack.spacing = 1
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(artworkView)
+        addSubview(textStack)
+
+        NSLayoutConstraint.activate([
+            artworkView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            artworkView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            artworkView.widthAnchor.constraint(equalToConstant: 42),
+            artworkView.heightAnchor.constraint(equalToConstant: 42),
+
+            textStack.leadingAnchor.constraint(equalTo: artworkView.trailingAnchor, constant: 10),
+            textStack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            textStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    func configure(title: String, artist: String, artworkPath: String?, palette: ThemePalette) {
+        isHidden = false
+        artworkView.configure(path: artworkPath, cornerRadius: 8, accent: palette.accent)
+        titleLabel.text = title
+        titleLabel.textColor = palette.textPrimary
+        artistLabel.text = artist
+        artistLabel.textColor = palette.textSecondary
+    }
+
+    /// `nil` hides the slot (no neighbouring track in that direction).
+    func configure(song: Song?, palette: ThemePalette) {
+        guard let song else {
+            isHidden = true
+            return
+        }
+        configure(title: song.title, artist: song.artist, artworkPath: song.artworkPath, palette: palette)
     }
 }
 
