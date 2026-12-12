@@ -228,6 +228,12 @@ final class PlayerStore {
         syncAfterMutation(forceMediaPosition: true)
     }
 
+    /// Jumps straight to the previous queue item, without the restart-if-past-3s behavior.
+    func skipToPreviousTrack() {
+        _ = controller.skipToPreviousTrack()
+        syncAfterMutation(forceMediaPosition: true)
+    }
+
     func seekTo(_ seconds: Double) {
         controller.seekTo(positionSecs: seconds)
         syncAfterMutation(forceMediaPosition: true)

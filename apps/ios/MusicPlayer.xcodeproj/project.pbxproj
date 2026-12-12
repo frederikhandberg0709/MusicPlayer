@@ -23,7 +23,7 @@
 		AA01000E0001000100010001 /* EqualizerViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB01000E0001000100010001 /* EqualizerViewController.swift */; };
 		AA01000F0001000100010001 /* SettingsViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB01000F0001000100010001 /* SettingsViewController.swift */; };
 		AA0100100001000100010001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0100100001000100010001 /* Assets.xcassets */; };
-		AA0100110001000100010001 /* MusicFFI.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = BB0100110001000100010001 /* MusicFFI.xcframework */; };
+		AA0100110001000100010001 /* Frameworks/MusicFFI.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = BB0100110001000100010001 /* Frameworks/MusicFFI.xcframework */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -44,7 +44,7 @@
 		BB01000E0001000100010001 /* EqualizerViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EqualizerViewController.swift; sourceTree = "<group>"; };
 		BB01000F0001000100010001 /* SettingsViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsViewController.swift; sourceTree = "<group>"; };
 		BB0100100001000100010001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
-		BB0100110001000100010001 /* MusicFFI.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = Frameworks/MusicFFI.xcframework; sourceTree = "<group>"; };
+		BB0100110001000100010001 /* Frameworks/MusicFFI.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = Frameworks/MusicFFI.xcframework; sourceTree = "<group>"; };
 		BB0100120001000100010001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -53,7 +53,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				AA0100110001000100010001 /* MusicFFI.xcframework in Frameworks */,
+				AA0100110001000100010001 /* Frameworks/MusicFFI.xcframework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -120,7 +120,7 @@
 		DD0100060001000100010001 /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
-				BB0100110001000100010001 /* MusicFFI.xcframework */,
+				BB0100110001000100010001 /* Frameworks/MusicFFI.xcframework */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
@@ -252,6 +252,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 4LDNDTSSC7;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
@@ -267,15 +268,15 @@
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-framework",
-					"AudioToolbox",
+					AudioToolbox,
 					"-framework",
-					"AVFoundation",
+					AVFoundation,
 					"-framework",
-					"CoreAudio",
+					CoreAudio,
 					"-framework",
-					"MediaPlayer",
+					MediaPlayer,
 					"-framework",
-					"UniformTypeIdentifiers",
+					UniformTypeIdentifiers,
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = org.musicplayer.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -292,6 +293,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 4LDNDTSSC7;
 				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
@@ -307,15 +309,15 @@
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-framework",
-					"AudioToolbox",
+					AudioToolbox,
 					"-framework",
-					"AVFoundation",
+					AVFoundation,
 					"-framework",
-					"CoreAudio",
+					CoreAudio,
 					"-framework",
-					"MediaPlayer",
+					MediaPlayer,
 					"-framework",
-					"UniformTypeIdentifiers",
+					UniformTypeIdentifiers,
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = org.musicplayer.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
