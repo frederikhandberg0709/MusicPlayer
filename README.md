@@ -3,7 +3,7 @@
 A lightweight, high-performance, privacy-focused offline music player built on a shared **Rust** core with strictly separated native frontends:
 
 - **Desktop (macOS, Linux, Windows):** Qt / QML (`apps/desktop`)
-- **iOS:** Native UIKit (`apps/ios`)
+- **iOS/iPadOS:** Native UIKit (`apps/ios`)
 - **Android:** Native Jetpack Compose (`apps/android`)
 
 See [docs/architecture.md](docs/architecture.md) and [docs/AGENT.md](docs/AGENT.md) for the full folder layout, ownership boundaries, and roadmap.
