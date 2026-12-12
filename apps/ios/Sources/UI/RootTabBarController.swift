@@ -6,6 +6,8 @@ final class RootTabBarController: UITabBarController {
     private let backdropView = AmbientBackdropView()
     private let miniPlayerBar = MiniPlayerBarView()
     private let errorBanner = ErrorBannerView()
+    /// Held strongly: `transitioningDelegate` is weak.
+    private let playerTransition = PlayerSheetTransition()
     private var observerToken: UUID?
 
     override func viewDidLoad() {
@@ -62,9 +64,10 @@ final class RootTabBarController: UITabBarController {
         miniPlayerBar.translatesAutoresizingMaskIntoConstraints = false
         miniPlayerBar.isHidden = true
         miniPlayerBar.onExpand = { [weak self] in
-            let vc = NowPlayingViewController()
-            vc.modalPresentationStyle = .pageSheet
-            self?.present(vc, animated: true)
+            self?.presentPlayer(interactive: false)
+        }
+        miniPlayerBar.onExpandPan = { [weak self] pan in
+            self?.handleExpandPan(pan)
         }
         miniPlayerBar.onTogglePlay = {
             PlayerStore.shared.togglePlayback()
@@ -83,6 +86,39 @@ final class RootTabBarController: UITabBarController {
             miniPlayerBar.bottomAnchor.constraint(equalTo: tabBar.topAnchor, constant: -8),
             miniPlayerBar.heightAnchor.constraint(equalToConstant: 60),
         ])
+    }
+
+    private func presentPlayer(interactive: Bool) {
+        guard presentedViewController == nil else { return }
+        let player = NowPlayingViewController()
+        player.modalPresentationStyle = .custom
+        player.transitioningDelegate = playerTransition
+        player.sheetTransition = playerTransition
+        playerTransition.sourceView = miniPlayerBar
+        if interactive {
+            playerTransition.beginInteractive()
+        }
+        present(player, animated: true)
+    }
+
+    /// Swipe up on the mini player: the sheet follows the finger out of the bar.
+    private func handleExpandPan(_ pan: UIPanGestureRecognizer) {
+        // Measured in the window: this view gets scaled back while the sheet opens.
+        let space: UIView = view.window ?? view
+        switch pan.state {
+        case .began:
+            presentPlayer(interactive: true)
+            playerTransition.updateInteractive(translationY: pan.translation(in: space).y)
+        case .changed:
+            playerTransition.updateInteractive(translationY: pan.translation(in: space).y)
+        case .ended:
+            playerTransition.endInteractive(velocityY: pan.velocity(in: space).y)
+        case .cancelled, .failed:
+            // Zero velocity settles toward the nearer end.
+            playerTransition.endInteractive(velocityY: 0)
+        default:
+            break
+        }
     }
 
     private func installErrorBanner() {
@@ -126,6 +162,8 @@ private final class MiniPlayerBarView: UIView, UIGestureRecognizerDelegate {
     var onTogglePlay: (() -> Void)?
     var onNext: (() -> Void)?
     var onPrevious: (() -> Void)?
+    /// Receives upward pans so the owner can drive the player sheet with them.
+    var onExpandPan: ((UIPanGestureRecognizer) -> Void)?
 
     private enum PanMode { case none, horizontal, vertical }
 
@@ -137,6 +175,7 @@ private final class MiniPlayerBarView: UIView, UIGestureRecognizerDelegate {
     private let currentCell = MiniPlayerTrackCell()
     private let nextCell = MiniPlayerTrackCell()
     private let swipeFeedback = UIImpactFeedbackGenerator(style: .light)
+    private lazy var swipePan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
 
     private var state: AppState?
     private var palette: ThemePalette?
@@ -191,9 +230,8 @@ private final class MiniPlayerBarView: UIView, UIGestureRecognizerDelegate {
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleExpand))
         content.addGestureRecognizer(tap)
 
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
-        pan.delegate = self
-        content.addGestureRecognizer(pan)
+        swipePan.delegate = self
+        content.addGestureRecognizer(swipePan)
 
         NSLayoutConstraint.activate([
             blurView.topAnchor.constraint(equalTo: topAnchor),
@@ -283,11 +321,11 @@ private final class MiniPlayerBarView: UIView, UIGestureRecognizerDelegate {
     /// Horizontal drags change track, upward drags open the player. Downward drags are left
     /// alone so they never fight the list scrolling behind the bar.
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard let pan = gestureRecognizer as? UIPanGestureRecognizer else {
+        guard gestureRecognizer === swipePan else {
             return super.gestureRecognizerShouldBegin(gestureRecognizer)
         }
         guard !isCommittingSwipe else { return false }
-        let velocity = pan.velocity(in: self)
+        let velocity = swipePan.velocity(in: self)
         if abs(velocity.x) > abs(velocity.y) {
             panMode = .horizontal
             return true
@@ -390,33 +428,7 @@ private final class MiniPlayerBarView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func handleVerticalPan(_ pan: UIPanGestureRecognizer) {
-        let dy = pan.translation(in: self).y
-        switch pan.state {
-        case .changed:
-            // Lift the bar with resistance as a hint that it opens the player.
-            let lift = dy < 0 ? -pow(-dy, 0.8) : dy * 0.15
-            transform = CGAffineTransform(translationX: 0, y: lift)
-        case .ended:
-            let velocityY = pan.velocity(in: self).y
-            if dy < -40 || velocityY < -400 {
-                onExpand?()
-            }
-            settleLift()
-        case .cancelled, .failed:
-            settleLift()
-        default:
-            break
-        }
-    }
-
-    private func settleLift() {
-        UIView.animate(
-            withDuration: 0.45, delay: 0,
-            usingSpringWithDamping: 0.8, initialSpringVelocity: 0,
-            options: [.allowUserInteraction, .beginFromCurrentState]
-        ) {
-            self.transform = .identity
-        }
+        onExpandPan?(pan)
     }
 }
 

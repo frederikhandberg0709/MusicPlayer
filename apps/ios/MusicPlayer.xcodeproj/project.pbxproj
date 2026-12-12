@@ -19,6 +19,7 @@
 		AA01000A0001000100010001 /* PlaylistsViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB01000A0001000100010001 /* PlaylistsViewController.swift */; };
 		AA01000B0001000100010001 /* SearchViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB01000B0001000100010001 /* SearchViewController.swift */; };
 		AA01000C0001000100010001 /* NowPlayingViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB01000C0001000100010001 /* NowPlayingViewController.swift */; };
+		AA01FF010001000100010001 /* PlayerSheetTransition.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB01FF010001000100010001 /* PlayerSheetTransition.swift */; };
 		AA01000D0001000100010001 /* QueueViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB01000D0001000100010001 /* QueueViewController.swift */; };
 		AA01000E0001000100010001 /* EqualizerViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB01000E0001000100010001 /* EqualizerViewController.swift */; };
 		AA01000F0001000100010001 /* SettingsViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB01000F0001000100010001 /* SettingsViewController.swift */; };
@@ -40,6 +41,7 @@
 		BB01000A0001000100010001 /* PlaylistsViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistsViewController.swift; sourceTree = "<group>"; };
 		BB01000B0001000100010001 /* SearchViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchViewController.swift; sourceTree = "<group>"; };
 		BB01000C0001000100010001 /* NowPlayingViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NowPlayingViewController.swift; sourceTree = "<group>"; };
+		BB01FF010001000100010001 /* PlayerSheetTransition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerSheetTransition.swift; sourceTree = "<group>"; };
 		BB01000D0001000100010001 /* QueueViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QueueViewController.swift; sourceTree = "<group>"; };
 		BB01000E0001000100010001 /* EqualizerViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EqualizerViewController.swift; sourceTree = "<group>"; };
 		BB01000F0001000100010001 /* SettingsViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsViewController.swift; sourceTree = "<group>"; };
@@ -110,6 +112,7 @@
 				BB01000A0001000100010001 /* PlaylistsViewController.swift */,
 				BB01000B0001000100010001 /* SearchViewController.swift */,
 				BB01000C0001000100010001 /* NowPlayingViewController.swift */,
+				BB01FF010001000100010001 /* PlayerSheetTransition.swift */,
 				BB01000D0001000100010001 /* QueueViewController.swift */,
 				BB01000E0001000100010001 /* EqualizerViewController.swift */,
 				BB01000F0001000100010001 /* SettingsViewController.swift */,
@@ -209,6 +212,7 @@
 				AA01000A0001000100010001 /* PlaylistsViewController.swift in Sources */,
 				AA01000B0001000100010001 /* SearchViewController.swift in Sources */,
 				AA01000C0001000100010001 /* NowPlayingViewController.swift in Sources */,
+				AA01FF010001000100010001 /* PlayerSheetTransition.swift in Sources */,
 				AA01000D0001000100010001 /* QueueViewController.swift in Sources */,
 				AA01000E0001000100010001 /* EqualizerViewController.swift in Sources */,
 				AA01000F0001000100010001 /* SettingsViewController.swift in Sources */,
