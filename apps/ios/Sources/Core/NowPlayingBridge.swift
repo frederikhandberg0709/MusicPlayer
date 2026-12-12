@@ -18,9 +18,16 @@ final class NowPlayingBridge {
     private var lastSyncedPosition: Double = 0
     private var lastSyncedRate: Double = 1.0
 
+    /// `AVAudioSession` calls block while talking to the audio server, so they run on this serial
+    /// queue instead of the main thread.
+    private let sessionQueue = DispatchQueue(label: "MusicPlayer.AudioSession", qos: .userInitiated)
+    /// Main-thread view of whether we've activated the session (or have an activation in flight).
+    private var sessionActive = false
+    private var lastActivationFailure: Date?
+
     init(onEvent: @escaping (MediaControlEvent) -> Void) {
         self.onEvent = onEvent
-        configureAudioSession(activate: true)
+        configureAudioSessionCategory()
         installAudioSessionObservers()
         installRemoteCommands()
         DispatchQueue.main.async {
@@ -40,7 +47,7 @@ final class NowPlayingBridge {
 
     func sync(state: AppState, forcePositionSync: Bool = false) {
         if state.playing {
-            configureAudioSession(activate: true)
+            activateAudioSessionIfNeeded()
         }
 
         let center = MPRemoteCommandCenter.shared()
@@ -116,11 +123,37 @@ final class NowPlayingBridge {
         lastSyncDate = now
     }
 
-    private func configureAudioSession(activate: Bool) {
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .default, options: [])
-        if activate {
-            try? session.setActive(true)
+    private func configureAudioSessionCategory() {
+        sessionQueue.async {
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
+        }
+    }
+
+    /// Activates the session off the main thread, once per inactive→active transition.
+    /// `sync` runs on every 100 ms poll tick, so this must be a no-op while already active.
+    /// Must be called on the main thread.
+    private func activateAudioSessionIfNeeded(completion: (() -> Void)? = nil) {
+        if sessionActive {
+            completion?()
+            return
+        }
+        // Don't hammer the audio server every tick when activation is being refused (e.g. during a call).
+        if let failedAt = lastActivationFailure, Date().timeIntervalSince(failedAt) < 2 {
+            return
+        }
+        sessionActive = true
+        sessionQueue.async { [weak self] in
+            let ok = (try? AVAudioSession.sharedInstance().setActive(true)) != nil
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if ok {
+                    self.lastActivationFailure = nil
+                    completion?()
+                } else {
+                    self.sessionActive = false
+                    self.lastActivationFailure = Date()
+                }
+            }
         }
     }
 
@@ -140,13 +173,18 @@ final class NowPlayingBridge {
 
             switch type {
             case .began:
+                // The system has deactivated our session.
+                self.sessionActive = false
                 self.onEvent(.pause)
             case .ended:
+                self.sessionActive = false
                 let rawOpts = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0
                 let opts = AVAudioSession.InterruptionOptions(rawValue: rawOpts)
                 if opts.contains(.shouldResume) {
-                    self.configureAudioSession(activate: true)
-                    self.onEvent(.play)
+                    self.lastActivationFailure = nil
+                    self.activateAudioSessionIfNeeded { [weak self] in
+                        self?.onEvent(.play)
+                    }
                 }
             @unknown default:
                 break
@@ -168,6 +206,19 @@ final class NowPlayingBridge {
             }
         }
         notificationObservers.append(routeChange)
+
+        // After a media-services reset all session state is lost and must be set up again.
+        let reset = nc.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: session,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.sessionActive = false
+            self.lastActivationFailure = nil
+            self.configureAudioSessionCategory()
+        }
+        notificationObservers.append(reset)
     }
 
     private func installRemoteCommands() {
