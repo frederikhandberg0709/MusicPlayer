@@ -286,7 +286,7 @@ final class NowPlayingViewController: UIViewController, UIGestureRecognizerDeleg
 /// Artwork + track info of the full player, laid out as previous / current / next slots.
 /// Swipe left for the next track in the queue, right for the previous one; the neighbouring
 /// track slides in with your finger.
-private final class NowPlayingTrackCarousel: UIView {
+private final class NowPlayingTrackCarousel: UIView, UIGestureRecognizerDelegate {
     var onNext: (() -> Void)?
     var onPrevious: (() -> Void)?
 
@@ -324,6 +324,9 @@ private final class NowPlayingTrackCarousel: UIView {
         // The current track decides the carousel's height.
         currentCell.bottomAnchor.constraint(equalTo: bottomAnchor).isActive = true
 
+        // UIKit asks a view's `gestureRecognizerShouldBegin` only about recognizers on its
+        // ancestors, never its own, so the horizontal-only check must go through the delegate.
+        swipePan.delegate = self
         addGestureRecognizer(swipePan)
 
         accessibilityCustomActions = [
@@ -395,15 +398,16 @@ private final class NowPlayingTrackCarousel: UIView {
     // MARK: - Gestures
 
     /// Only claim mostly-horizontal drags, so the sheet's swipe-down-to-dismiss keeps working.
-    /// UIKit also asks this view about recognizers on its ancestors when a touch starts inside
-    /// it (that's how the sheet's dismiss pan gets here), so judge only our own pan.
+    /// This is both the delegate method for our own pan and UIView's hook for recognizers on
+    /// ancestors (such as the dismiss pan), which must be left alone.
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard gestureRecognizer === swipePan else {
             return super.gestureRecognizerShouldBegin(gestureRecognizer)
         }
         guard !isCommittingSwipe else { return false }
         let velocity = swipePan.velocity(in: self)
-        return abs(velocity.x) > abs(velocity.y)
+        let translation = swipePan.translation(in: self)
+        return abs(velocity.x) > abs(velocity.y) && abs(translation.x) >= abs(translation.y)
     }
 
     @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
