@@ -9,6 +9,10 @@ final class RootTabBarController: UITabBarController {
     /// Held strongly: `transitioningDelegate` is weak.
     private let playerTransition = PlayerSheetTransition()
     private var observerToken: UUID?
+    /// Tallest navigation bar height seen, i.e. the bar with its large title expanded.
+    /// Used to scroll far enough past the top for the large title to expand again.
+    private var expandedNavBarHeight: CGFloat = 0
+    private var settleLink: CADisplayLink?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -27,6 +31,7 @@ final class RootTabBarController: UITabBarController {
         let searchNav = makeNav(SearchViewController(), title: "Search", icon: "magnifyingglass")
         let settingsNav = makeNav(SettingsViewController(), title: "Settings", icon: "slider.horizontal.3")
         viewControllers = [libraryNav, playlistsNav, searchNav, settingsNav]
+        delegate = self
 
         configureTabBarAppearance()
         installMiniPlayerBar()
@@ -152,6 +157,85 @@ final class RootTabBarController: UITabBarController {
             errorBanner.isHidden = false
             errorBanner.setMessage(state.errorMessage)
         }
+    }
+}
+
+extension RootTabBarController: UITabBarControllerDelegate {
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        recordNavBarHeight(selectedViewController)
+    }
+
+    func tabBarController(_ tabBarController: UITabBarController, didSelect viewController: UIViewController) {
+        recordNavBarHeight(viewController)
+    }
+
+    /// Re-tapping the selected tab while its stack is at the root scrolls the list back to
+    /// the top and expands the large title. Deeper in the stack, UIKit's default pop-to-root
+    /// still applies, so a second tap then scrolls to top.
+    func tabBarController(_ tabBarController: UITabBarController, shouldSelect viewController: UIViewController) -> Bool {
+        recordNavBarHeight(viewController)
+        guard viewController === selectedViewController,
+              let nav = viewController as? UINavigationController,
+              nav.viewControllers.count == 1,
+              let root = nav.viewControllers.first,
+              let scrollView = root.contentScrollView(for: .top) ?? (root as? UITableViewController)?.tableView
+        else { return true }
+
+        // `adjustedContentInset.top` only covers the bar's current (possibly collapsed) height.
+        // Scrolling past it by the missing large-title height makes the bar grow back to its
+        // expanded state, which in turn grows the inset to match, so the list rests at the top.
+        let barHeight = nav.navigationBar.frame.height
+        let largeTitleExtra: CGFloat
+        if nav.navigationBar.prefersLargeTitles, root.navigationItem.largeTitleDisplayMode != .never {
+            largeTitleExtra = expandedNavBarHeight > barHeight + 1 ? expandedNavBarHeight - barHeight : 0
+        } else {
+            largeTitleExtra = 0
+        }
+
+        let top = CGPoint(
+            x: -scrollView.adjustedContentInset.left,
+            y: -scrollView.adjustedContentInset.top - largeTitleExtra
+        )
+        if scrollView.contentOffset.y > top.y + 0.5 {
+            scrollView.setContentOffset(top, animated: true)
+            if largeTitleExtra > 0 {
+                settleAfterScroll(scrollView)
+            }
+        }
+        return true
+    }
+
+    /// The overshoot above expands the large title, but the bar's growing inset leaves the list
+    /// resting below its real top. Once the scroll animation stops, ease it back to the top.
+    private func settleAfterScroll(_ scrollView: UIScrollView) {
+        settleLink?.invalidate()
+        let start = CACurrentMediaTime()
+        var lastOffset = scrollView.contentOffset.y
+        var stillFrames = 0
+        settleLink = DisplayLinkTarget.make { [weak self, weak scrollView] link in
+            guard let scrollView, !scrollView.isTracking, CACurrentMediaTime() - start < 1.5 else {
+                link.invalidate()
+                self?.settleLink = nil
+                return
+            }
+            let offset = scrollView.contentOffset.y
+            stillFrames = abs(offset - lastOffset) < 0.01 ? stillFrames + 1 : 0
+            lastOffset = offset
+            guard stillFrames >= 2, CACurrentMediaTime() - start > 0.1 else { return }
+
+            link.invalidate()
+            self?.settleLink = nil
+            let restingTop = -scrollView.adjustedContentInset.top
+            if offset < restingTop - 0.5 {
+                scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: restingTop), animated: true)
+            }
+        }
+    }
+
+    private func recordNavBarHeight(_ viewController: UIViewController?) {
+        guard let nav = viewController as? UINavigationController else { return }
+        expandedNavBarHeight = max(expandedNavBarHeight, nav.navigationBar.frame.height)
     }
 }
 
@@ -541,4 +625,23 @@ private final class ErrorBannerView: UIView {
     }
 
     @objc private func handleDismiss() { onDismiss?() }
+}
+
+/// Block-based `CADisplayLink` (the link retains its target, so the target holds the block).
+private final class DisplayLinkTarget {
+    private let tick: (CADisplayLink) -> Void
+
+    private init(tick: @escaping (CADisplayLink) -> Void) {
+        self.tick = tick
+    }
+
+    static func make(_ tick: @escaping (CADisplayLink) -> Void) -> CADisplayLink {
+        let link = CADisplayLink(target: DisplayLinkTarget(tick: tick), selector: #selector(handleTick(_:)))
+        link.add(to: .main, forMode: .common)
+        return link
+    }
+
+    @objc private func handleTick(_ link: CADisplayLink) {
+        tick(link)
+    }
 }
