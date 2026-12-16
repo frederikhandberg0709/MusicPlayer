@@ -158,6 +158,28 @@ final class LibraryViewController: UIViewController {
         if #available(iOS 26.0, *), let interaction = headerEdgeInteraction as? UIScrollEdgeElementContainerInteraction {
             interaction.scrollView = scrollView
         }
+        updateHeaderStretch(for: scrollView)
+    }
+
+    private var activeScrollView: UIScrollView {
+        switch Segment(rawValue: segmentedControl.selectedSegmentIndex) ?? .songs {
+        case .songs: return songsTableView
+        case .albums: return albumsCollectionView
+        case .artists: return artistsTableView
+        }
+    }
+
+    /// When the list is pulled down past its top, the navigation bar keeps its height and only
+    /// drags the large title along with the content, so the safe area (and the pinned header)
+    /// stays put. Shift the header by the same overscroll so the title never slides over it.
+    private func updateHeaderStretch(for scrollView: UIScrollView) {
+        let overscroll = max(0, -(scrollView.contentOffset.y + scrollView.adjustedContentInset.top))
+        headerStack.transform = overscroll > 0 ? CGAffineTransform(translationX: 0, y: overscroll) : .identity
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard scrollView === activeScrollView else { return }
+        updateHeaderStretch(for: scrollView)
     }
 
     private func configureEmptyState() {
