@@ -9,6 +9,10 @@ final class LibraryViewController: UIViewController {
     }
 
     private let segmentedControl = UISegmentedControl(items: ["Songs", "Albums", "Artists"])
+    /// Pinned bar under the navigation bar holding the segment control and scan banner.
+    private let headerBar = UIView()
+    private let headerStack = UIStackView()
+    private var headerEdgeInteraction: UIInteraction?
     private let scanBanner = UIStackView()
     private let scanSpinner = UIActivityIndicatorView(style: .medium)
     private let scanLabel = UILabel()
@@ -72,8 +76,6 @@ final class LibraryViewController: UIViewController {
     private func configureLayout() {
         segmentedControl.selectedSegmentIndex = 0
         segmentedControl.addTarget(self, action: #selector(segmentChanged), for: .valueChanged)
-        segmentedControl.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(segmentedControl)
 
         scanLabel.font = .preferredFont(forTextStyle: .caption1)
         scanBanner.axis = .horizontal
@@ -82,16 +84,16 @@ final class LibraryViewController: UIViewController {
         scanBanner.addArrangedSubview(scanSpinner)
         scanBanner.addArrangedSubview(scanLabel)
         scanBanner.isHidden = true
-        scanBanner.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(scanBanner)
 
+        // Lists run edge-to-edge (under the navigation bar) so the large title collapses to
+        // the inline title as they scroll, exactly like a stock UITableViewController.
         for subview in [songsTableView, albumsCollectionView, artistsTableView] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             subview.backgroundColor = .clear
             subview.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 84, right: 0)
             view.addSubview(subview)
             NSLayoutConstraint.activate([
-                subview.topAnchor.constraint(equalTo: scanBanner.bottomAnchor, constant: 8),
+                subview.topAnchor.constraint(equalTo: view.topAnchor),
                 subview.leadingAnchor.constraint(equalTo: view.leadingAnchor),
                 subview.trailingAnchor.constraint(equalTo: view.trailingAnchor),
                 subview.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -100,15 +102,62 @@ final class LibraryViewController: UIViewController {
 
         configureEmptyState()
 
-        NSLayoutConstraint.activate([
-            segmentedControl.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 6),
-            segmentedControl.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            segmentedControl.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+        // The header bar sits directly below the navigation bar and follows it as the title
+        // collapses. Its height is fed back as additional safe area so content scrolls under it.
+        headerStack.axis = .vertical
+        headerStack.spacing = 8
+        headerStack.addArrangedSubview(segmentedControl)
+        headerStack.addArrangedSubview(scanBanner)
+        headerStack.translatesAutoresizingMaskIntoConstraints = false
+        headerBar.addSubview(headerStack)
+        headerBar.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(headerBar)
 
-            scanBanner.topAnchor.constraint(equalTo: segmentedControl.bottomAnchor, constant: 8),
-            scanBanner.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            scanBanner.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+        if #available(iOS 26.0, *) {
+            // Extends the navigation bar's scroll-edge blur down behind the segment control.
+            let interaction = UIScrollEdgeElementContainerInteraction()
+            interaction.edge = .top
+            headerBar.addInteraction(interaction)
+            headerEdgeInteraction = interaction
+        } else {
+            let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+            blur.translatesAutoresizingMaskIntoConstraints = false
+            headerBar.insertSubview(blur, at: 0)
+            NSLayoutConstraint.activate([
+                blur.topAnchor.constraint(equalTo: view.topAnchor),
+                blur.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor),
+                blur.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor),
+                blur.bottomAnchor.constraint(equalTo: headerBar.bottomAnchor),
+            ])
+        }
+
+        NSLayoutConstraint.activate([
+            headerBar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            headerBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            headerBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+
+            headerStack.topAnchor.constraint(equalTo: headerBar.topAnchor, constant: 6),
+            headerStack.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 16),
+            headerStack.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -16),
+            headerStack.bottomAnchor.constraint(equalTo: headerBar.bottomAnchor, constant: -8),
         ])
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let height = headerStack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).height + 14
+        if abs(additionalSafeAreaInsets.top - height) > 0.5 {
+            additionalSafeAreaInsets.top = height
+        }
+    }
+
+    /// Tells the navigation bar (and the header's edge effect) which list drives the
+    /// large-title collapse; only one of the three lists is visible at a time.
+    private func updateContentScrollView(_ scrollView: UIScrollView) {
+        setContentScrollView(scrollView, for: .top)
+        if #available(iOS 26.0, *), let interaction = headerEdgeInteraction as? UIScrollEdgeElementContainerInteraction {
+            interaction.scrollView = scrollView
+        }
     }
 
     private func configureEmptyState() {
@@ -200,9 +249,15 @@ final class LibraryViewController: UIViewController {
         artistsTableView.isHidden = segment != .artists
 
         switch segment {
-        case .songs: songsTableView.reloadData()
-        case .albums: albumsCollectionView.reloadData()
-        case .artists: artistsTableView.reloadData()
+        case .songs:
+            songsTableView.reloadData()
+            updateContentScrollView(songsTableView)
+        case .albums:
+            albumsCollectionView.reloadData()
+            updateContentScrollView(albumsCollectionView)
+        case .artists:
+            artistsTableView.reloadData()
+            updateContentScrollView(artistsTableView)
         }
     }
 
@@ -323,7 +378,13 @@ extension LibraryViewController: UITableViewDataSource, UITableViewDelegate {
             let addToPlaylist = UIAction(title: "Add to Playlist…", image: UIImage(systemName: "music.note.list")) { _ in
                 self?.presentAddToPlaylistAlert(for: song)
             }
-            return UIMenu(title: song.title, children: [playNext, addToQueue, addToPlaylist])
+            let getInfo = UIAction(title: "Get Info", image: UIImage(systemName: "info.circle")) { _ in
+                self?.presentSongInfo(SongInfo(song: song))
+            }
+            return UIMenu(title: song.title, children: [
+                UIMenu(options: .displayInline, children: [playNext, addToQueue, addToPlaylist]),
+                getInfo,
+            ])
         }
     }
 }
@@ -463,5 +524,28 @@ final class TrackListDetailViewController: UITableViewController {
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         PlayerStore.shared.playTrackList(tracks.map(\.id), startIndex: indexPath.row)
+    }
+
+    override func tableView(
+        _ tableView: UITableView,
+        contextMenuConfigurationForRowAt indexPath: IndexPath,
+        point: CGPoint
+    ) -> UIContextMenuConfiguration? {
+        let song = tracks[indexPath.row]
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            UIMenu(title: song.title, children: [
+                UIMenu(options: .displayInline, children: [
+                    UIAction(title: "Play Next", image: UIImage(systemName: "text.insert")) { _ in
+                        PlayerStore.shared.playNext(song.id)
+                    },
+                    UIAction(title: "Add to Queue", image: UIImage(systemName: "text.append")) { _ in
+                        PlayerStore.shared.addToQueue(song.id)
+                    },
+                ]),
+                UIAction(title: "Get Info", image: UIImage(systemName: "info.circle")) { _ in
+                    self?.presentSongInfo(SongInfo(song: song))
+                },
+            ])
+        }
     }
 }

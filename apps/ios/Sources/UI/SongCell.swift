@@ -25,6 +25,8 @@ final class SongCell: UITableViewCell {
         subtitleLabel.font = .preferredFont(forTextStyle: .caption1)
         subtitleLabel.lineBreakMode = .byTruncatingTail
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        subtitleLabel.setContentHuggingPriority(.required, for: .horizontal)
+        subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         badgeLabel.font = .systemFont(ofSize: 10, weight: .semibold)
         badgeLabel.textAlignment = .center
@@ -39,7 +41,11 @@ final class SongCell: UITableViewCell {
         durationLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         durationLabel.setContentHuggingPriority(.required, for: .horizontal)
 
-        let subtitleStack = UIStackView(arrangedSubviews: [subtitleLabel, badgeLabel])
+        // Trailing spacer absorbs leftover width so the badge sits right after the subtitle text
+        // instead of being pushed to the end of the (title-width) stack.
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let subtitleStack = UIStackView(arrangedSubviews: [subtitleLabel, badgeLabel, spacer])
         subtitleStack.axis = .horizontal
         subtitleStack.spacing = 6
         subtitleStack.alignment = .center
@@ -60,7 +66,7 @@ final class SongCell: UITableViewCell {
 
             textStack.leadingAnchor.constraint(equalTo: artworkView.trailingAnchor, constant: 12),
             textStack.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-            textStack.trailingAnchor.constraint(lessThanOrEqualTo: durationLabel.leadingAnchor, constant: -10),
+            textStack.trailingAnchor.constraint(equalTo: durationLabel.leadingAnchor, constant: -10),
 
             durationLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
             durationLabel.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
@@ -79,15 +85,7 @@ final class SongCell: UITableViewCell {
 
         subtitleLabel.text = song.artist
         subtitleLabel.textColor = palette.textSecondary
-
-        if song.lossless {
-            badgeLabel.isHidden = false
-            badgeLabel.text = "  \(song.format)  "
-            badgeLabel.textColor = palette.accent
-            badgeLabel.backgroundColor = palette.accent.withAlphaComponent(0.18)
-        } else {
-            badgeLabel.isHidden = true
-        }
+        badgeLabel.isHidden = true
 
         durationLabel.text = formatDuration(Double(song.durationSecs))
         durationLabel.textColor = palette.textMuted
@@ -107,11 +105,6 @@ final class SongCell: UITableViewCell {
             badgeLabel.text = "  MISSING  "
             badgeLabel.textColor = .systemOrange
             badgeLabel.backgroundColor = UIColor.systemOrange.withAlphaComponent(0.18)
-        } else if track.lossless {
-            badgeLabel.isHidden = false
-            badgeLabel.text = "  \(track.format)  "
-            badgeLabel.textColor = palette.accent
-            badgeLabel.backgroundColor = palette.accent.withAlphaComponent(0.18)
         } else {
             badgeLabel.isHidden = true
         }

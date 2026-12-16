@@ -156,6 +156,32 @@ final class PlaylistDetailViewController: UITableViewController {
 
     override func tableView(
         _ tableView: UITableView,
+        contextMenuConfigurationForRowAt indexPath: IndexPath,
+        point: CGPoint
+    ) -> UIContextMenuConfiguration? {
+        guard !tableView.isEditing else { return nil }
+        let track = tracks[indexPath.row]
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            var children: [UIMenuElement] = []
+            if !track.missing, !track.id.isEmpty {
+                children.append(UIMenu(options: .displayInline, children: [
+                    UIAction(title: "Play Next", image: UIImage(systemName: "text.insert")) { _ in
+                        PlayerStore.shared.playNext(track.id)
+                    },
+                    UIAction(title: "Add to Queue", image: UIImage(systemName: "text.append")) { _ in
+                        PlayerStore.shared.addToQueue(track.id)
+                    },
+                ]))
+            }
+            children.append(UIAction(title: "Get Info", image: UIImage(systemName: "info.circle")) { _ in
+                self?.presentSongInfo(SongInfo(playlistTrack: track))
+            })
+            return UIMenu(title: track.title, children: children)
+        }
+    }
+
+    override func tableView(
+        _ tableView: UITableView,
         commit editingStyle: UITableViewCell.EditingStyle,
         forRowAt indexPath: IndexPath
     ) {

@@ -144,4 +144,28 @@ final class SearchViewController: UITableViewController, UISearchResultsUpdating
             break
         }
     }
+
+    override func tableView(
+        _ tableView: UITableView,
+        contextMenuConfigurationForRowAt indexPath: IndexPath,
+        point: CGPoint
+    ) -> UIContextMenuConfiguration? {
+        guard indexPath.section == 0 else { return nil }
+        let song = result.songs[indexPath.row]
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            UIMenu(title: song.title, children: [
+                UIMenu(options: .displayInline, children: [
+                    UIAction(title: "Play Next", image: UIImage(systemName: "text.insert")) { _ in
+                        PlayerStore.shared.playNext(song.id)
+                    },
+                    UIAction(title: "Add to Queue", image: UIImage(systemName: "text.append")) { _ in
+                        PlayerStore.shared.addToQueue(song.id)
+                    },
+                ]),
+                UIAction(title: "Get Info", image: UIImage(systemName: "info.circle")) { _ in
+                    self?.presentSongInfo(SongInfo(song: song))
+                },
+            ])
+        }
+    }
 }
