@@ -8,7 +8,7 @@ use music_core::{
 };
 use uuid::Uuid;
 
-use crate::platform::create_platform_media_backend;
+use crate::platform::{create_platform_media_backend, reveal_in_file_manager};
 
 static INITIAL_FILE_ARG: OnceLock<String> = OnceLock::new();
 
@@ -271,6 +271,10 @@ mod ffi {
         #[qinvokable]
         #[cxx_name = "playNext"]
         fn play_next(self: Pin<&mut PlayerController>, track_id: &QString) -> bool;
+
+        #[qinvokable]
+        #[cxx_name = "revealInFileManager"]
+        fn reveal_in_file_manager(self: &PlayerController, absolute_path: &QString) -> bool;
 
         #[qinvokable]
         #[cxx_name = "addToQueue"]
@@ -1162,6 +1166,15 @@ impl ffi::PlayerController {
             .play_queue_index(index as usize);
         self.as_mut().sync_qproperties();
         ok
+    }
+
+    fn reveal_in_file_manager(&self, absolute_path: &QString) -> bool {
+        let path = absolute_path.to_string();
+        let path = path.trim();
+        if path.is_empty() {
+            return false;
+        }
+        reveal_in_file_manager(std::path::Path::new(path))
     }
 
     fn queue_state_json(mut self: Pin<&mut Self>) -> QString {

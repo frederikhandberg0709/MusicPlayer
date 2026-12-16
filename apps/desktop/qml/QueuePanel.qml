@@ -189,6 +189,15 @@ Rectangle {
             },
             { separator: true },
             {
+                text: upNextContextMenu.revealInFileManagerText,
+                enabled: upNextContextMenu.contextTrack !== null && !!upNextContextMenu.contextTrack.absolutePath,
+                triggered: function() {
+                    if (upNextContextMenu.contextTrack && upNextContextMenu.contextTrack.absolutePath)
+                        player.revealInFileManager(upNextContextMenu.contextTrack.absolutePath)
+                }
+            },
+            { separator: true },
+            {
                 text: qsTr("Remove from Queue"),
                 enabled: upNextContextMenu.contextIndex >= 0,
                 destructive: true,
@@ -228,6 +237,15 @@ Rectangle {
                 triggered: function() {
                     if (upcomingContextMenu.contextTrack)
                         root.addToPlaylistRequested(upcomingContextMenu.contextTrack.id, upcomingContextMenu.contextTrack.title)
+                }
+            },
+            { separator: true },
+            {
+                text: upcomingContextMenu.revealInFileManagerText,
+                enabled: upcomingContextMenu.contextTrack !== null && !!upcomingContextMenu.contextTrack.absolutePath,
+                triggered: function() {
+                    if (upcomingContextMenu.contextTrack && upcomingContextMenu.contextTrack.absolutePath)
+                        player.revealInFileManager(upcomingContextMenu.contextTrack.absolutePath)
                 }
             }
         ]

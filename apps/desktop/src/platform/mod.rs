@@ -1,5 +1,9 @@
 use music_core::{MediaControlsBackend, NoopMediaControlsBackend};
 
+pub use file_reveal::reveal_in_file_manager;
+
+mod file_reveal;
+
 #[cfg(all(not(test), target_os = "macos"))]
 mod apple_media;
 #[cfg(all(not(test), target_os = "linux"))]

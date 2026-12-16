@@ -144,6 +144,15 @@ Item {
                     if (songContextMenu.contextTrack && songContextMenu.contextTrack.album)
                         root.openAlbum(songContextMenu.contextTrack.album)
                 }
+            },
+            { separator: true },
+            {
+                text: songContextMenu.revealInFileManagerText,
+                enabled: songContextMenu.contextTrack !== null && !!songContextMenu.contextTrack.absolutePath,
+                triggered: function() {
+                    if (songContextMenu.contextTrack && songContextMenu.contextTrack.absolutePath)
+                        player.revealInFileManager(songContextMenu.contextTrack.absolutePath)
+                }
             }
         ]
     }

@@ -176,6 +176,7 @@ final class PlaylistDetailViewController: UITableViewController {
             children.append(UIAction(title: "Get Info", image: UIImage(systemName: "info.circle")) { _ in
                 self?.presentSongInfo(SongInfo(playlistTrack: track))
             })
+            children.append(UIAction.showInFiles(SongInfo(playlistTrack: track), from: self))
             return UIMenu(title: track.title, children: children)
         }
     }

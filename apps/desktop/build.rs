@@ -7,11 +7,14 @@ fn main() {
         println!("cargo:rerun-if-changed=platform/apple/apple_media_bridge.mm");
         println!("cargo:rerun-if-changed=platform/apple/macos_window_menu.h");
         println!("cargo:rerun-if-changed=platform/apple/macos_window_menu.mm");
+        println!("cargo:rerun-if-changed=platform/apple/macos_file_reveal.h");
+        println!("cargo:rerun-if-changed=platform/apple/macos_file_reveal.mm");
 
         cc::Build::new()
             .cpp(true)
             .file("platform/apple/apple_media_bridge.mm")
             .file("platform/apple/macos_window_menu.mm")
+            .file("platform/apple/macos_file_reveal.mm")
             .include("platform/apple")
             .flag("-fobjc-arc")
             .flag("-std=c++17")

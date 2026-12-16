@@ -333,6 +333,15 @@ Item {
             },
             { separator: true },
             {
+                text: trackContextMenu.revealInFileManagerText,
+                enabled: trackContextMenu.contextTrack !== null && !!trackContextMenu.contextTrack.absolutePath && !trackContextMenu.contextTrack.missing,
+                triggered: function() {
+                    if (trackContextMenu.contextTrack && trackContextMenu.contextTrack.absolutePath)
+                        player.revealInFileManager(trackContextMenu.contextTrack.absolutePath)
+                }
+            },
+            { separator: true },
+            {
                 text: qsTr("Remove from Playlist"),
                 enabled: trackContextMenu.contextIndex >= 0,
                 destructive: true,

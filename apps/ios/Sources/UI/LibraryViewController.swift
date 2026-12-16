@@ -406,6 +406,7 @@ extension LibraryViewController: UITableViewDataSource, UITableViewDelegate {
             return UIMenu(title: song.title, children: [
                 UIMenu(options: .displayInline, children: [playNext, addToQueue, addToPlaylist]),
                 getInfo,
+                UIAction.showInFiles(SongInfo(song: song), from: self),
             ])
         }
     }
@@ -567,6 +568,7 @@ final class TrackListDetailViewController: UITableViewController {
                 UIAction(title: "Get Info", image: UIImage(systemName: "info.circle")) { _ in
                     self?.presentSongInfo(SongInfo(song: song))
                 },
+                UIAction.showInFiles(SongInfo(song: song), from: self),
             ])
         }
     }

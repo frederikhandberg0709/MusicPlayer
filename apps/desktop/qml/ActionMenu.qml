@@ -11,6 +11,11 @@ Item {
     property string headerArtworkUrl: ""
     property var items: []
 
+    // Platform name for the "show this file in the file browser" action.
+    readonly property string revealInFileManagerText: Qt.platform.os === "osx"
+        ? qsTr("Reveal in Finder")
+        : (Qt.platform.os === "windows" ? qsTr("Show in Explorer") : qsTr("Show in File Manager"))
+
     readonly property bool opened: desktopMenu.opened
 
     visible: false

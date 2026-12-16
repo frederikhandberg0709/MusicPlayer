@@ -188,6 +188,15 @@ Item {
                     if (rowContextMenu.contextTrack && rowContextMenu.contextTrack.album)
                         root.openAlbumRequested(rowContextMenu.contextTrack.album)
                 }
+            },
+            { separator: true },
+            {
+                text: rowContextMenu.revealInFileManagerText,
+                enabled: rowContextMenu.contextTrack !== null && !!rowContextMenu.contextTrack.absolutePath,
+                triggered: function() {
+                    if (rowContextMenu.contextTrack && rowContextMenu.contextTrack.absolutePath)
+                        player.revealInFileManager(rowContextMenu.contextTrack.absolutePath)
+                }
             }
         ]
     }

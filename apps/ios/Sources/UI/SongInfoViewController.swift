@@ -59,6 +59,41 @@ extension UIViewController {
             self.present(nav, animated: true)
         }
     }
+
+    /// Opens the Files app at the folder containing `path`.
+    func showInFiles(path: String) {
+        let folder = URL(fileURLWithPath: path).deletingLastPathComponent()
+        // The Files app handles `shareddocuments://<path>`; reuse the file URL's
+        // percent-encoding by swapping the scheme.
+        let encoded = folder.absoluteString
+        guard encoded.hasPrefix("file://"),
+              let url = URL(string: "shareddocuments://" + encoded.dropFirst("file://".count))
+        else { return }
+        UIApplication.shared.open(url) { [weak self] opened in
+            guard !opened, let self else { return }
+            let alert = UIAlertController(
+                title: "Couldn't Open Files",
+                message: "The Files app couldn't show the folder for this song.",
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: "OK", style: .default))
+            self.present(alert, animated: true)
+        }
+    }
+}
+
+extension UIAction {
+    /// "Show in Files" song menu action — the iOS counterpart of the desktop app's
+    /// "Reveal in Finder". Disabled when the file is missing.
+    static func showInFiles(_ info: SongInfo, from presenter: UIViewController?) -> UIAction {
+        let action = UIAction(title: "Show in Files", image: UIImage(systemName: "folder")) { [weak presenter] _ in
+            presenter?.showInFiles(path: info.path)
+        }
+        if info.missing || info.path.isEmpty {
+            action.attributes = .disabled
+        }
+        return action
+    }
 }
 
 /// Read-only sheet listing a song's tags and file / audio properties.
