@@ -118,25 +118,10 @@ extern "C" void* apple_media_create(AppleMediaEventCallback callback, void* user
             return MPRemoteCommandHandlerStatusCommandFailed;
         });
 
-        center.skipForwardCommand.preferredIntervals = @[@15];
-        register_cmd(center.skipForwardCommand, ^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent* event) {
-            double interval = 15.0;
-            if ([event isKindOfClass:[MPSkipIntervalCommandEvent class]]) {
-                interval = static_cast<MPSkipIntervalCommandEvent*>(event).interval;
-            }
-            dispatch_event(bridge, APPLE_MEDIA_EVENT_SEEK_RELATIVE, interval);
-            return MPRemoteCommandHandlerStatusSuccess;
-        });
-
-        center.skipBackwardCommand.preferredIntervals = @[@15];
-        register_cmd(center.skipBackwardCommand, ^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent* event) {
-            double interval = 15.0;
-            if ([event isKindOfClass:[MPSkipIntervalCommandEvent class]]) {
-                interval = static_cast<MPSkipIntervalCommandEvent*>(event).interval;
-            }
-            dispatch_event(bridge, APPLE_MEDIA_EVENT_SEEK_RELATIVE, -interval);
-            return MPRemoteCommandHandlerStatusSuccess;
-        });
+        // The ±15s skip commands are intentionally not registered: when enabled, the
+        // system Now Playing UI shows them instead of the previous/next track buttons.
+        center.skipForwardCommand.enabled = NO;
+        center.skipBackwardCommand.enabled = NO;
 
         return static_cast<void*>(bridge);
     }
@@ -299,8 +284,8 @@ extern "C" void apple_media_set_capabilities(
             center.nextTrackCommand.enabled = can_next;
             center.previousTrackCommand.enabled = can_previous;
             center.changePlaybackPositionCommand.enabled = can_seek;
-            center.skipForwardCommand.enabled = can_seek;
-            center.skipBackwardCommand.enabled = can_seek;
+            center.skipForwardCommand.enabled = NO;
+            center.skipBackwardCommand.enabled = NO;
         };
         if ([NSThread isMainThread]) {
             apply();

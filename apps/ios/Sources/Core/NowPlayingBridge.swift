@@ -59,8 +59,10 @@ final class NowPlayingBridge {
         center.previousTrackCommand.isEnabled = state.canGoPrevious || state.hasTrack
         let canSeek = state.hasTrack && state.durationSecs > 0
         center.changePlaybackPositionCommand.isEnabled = canSeek
-        center.skipForwardCommand.isEnabled = canSeek
-        center.skipBackwardCommand.isEnabled = canSeek
+        // Keep the ±15s skip commands disabled: when enabled, iOS shows them on the
+        // Lock Screen / Control Center instead of the previous/next track buttons.
+        center.skipForwardCommand.isEnabled = false
+        center.skipBackwardCommand.isEnabled = false
 
         guard state.hasTrack else {
             if !lastTrackKey.isEmpty {
@@ -258,18 +260,6 @@ final class NowPlayingBridge {
                 return .commandFailed
             }
             self?.onEvent(.setPosition(positionSecs: posEvent.positionTime))
-            return .success
-        }
-        center.skipForwardCommand.preferredIntervals = [15]
-        bind(center.skipForwardCommand) { [weak self] event in
-            let interval = (event as? MPSkipIntervalCommandEvent)?.interval ?? 15
-            self?.onEvent(.seekRelative(deltaSecs: interval))
-            return .success
-        }
-        center.skipBackwardCommand.preferredIntervals = [15]
-        bind(center.skipBackwardCommand) { [weak self] event in
-            let interval = (event as? MPSkipIntervalCommandEvent)?.interval ?? 15
-            self?.onEvent(.seekRelative(deltaSecs: -interval))
             return .success
         }
     }
