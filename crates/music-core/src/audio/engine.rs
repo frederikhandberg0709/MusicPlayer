@@ -503,6 +503,22 @@ impl AudioEngine {
         self.atomics.eq.limiter_gain()
     }
 
+    /// Number of output callbacks rendered so far. It stops advancing when the device stops
+    /// pulling audio.
+    pub fn render_count(&self) -> u64 {
+        self.atomics.render_count.load(Ordering::Relaxed)
+    }
+
+    /// `true` once the OS has reported that the output stream must be rebuilt.
+    pub fn output_invalidated(&self) -> bool {
+        self.atomics.output_invalidated.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_output_invalidated(&self) {
+        self.atomics.output_invalidated.store(true, Ordering::Release);
+    }
+
     pub fn state(&self) -> PlaybackState {
         if self.intent.pending.load(Ordering::Acquire) > 0 {
             return PlaybackState::from_u8(self.intent.state.load(Ordering::Acquire));

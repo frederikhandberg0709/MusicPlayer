@@ -196,6 +196,12 @@ pub struct SharedOutputAtomics {
     /// Latest `idle_request` the output callback has answered with sustained silence; once it
     /// matches, the device can be stopped without cutting off audible samples.
     pub silent_ack: AtomicU64,
+    /// Bumped by every output callback; a stalled count while playing means the device stopped
+    /// pulling audio (e.g. the OS tore down the audio unit after a route change).
+    pub render_count: AtomicU64,
+    /// Set when the OS reports the output stream can no longer be used as built (route lost,
+    /// media services reset), so the engine must be rebuilt before it plays again.
+    pub output_invalidated: AtomicBool,
     pub eq: SharedEqAtomics,
 }
 
@@ -210,6 +216,8 @@ impl SharedOutputAtomics {
             eof_epoch: AtomicU64::new(0),
             idle_request: AtomicU64::new(0),
             silent_ack: AtomicU64::new(0),
+            render_count: AtomicU64::new(0),
+            output_invalidated: AtomicBool::new(false),
             eq: SharedEqAtomics::new(),
         }
     }
@@ -335,6 +343,7 @@ impl AudioOutputConsumer {
     pub fn render_into_f32(&mut self, output: &mut [f32]) {
         // Read the idle request before `playing`: the worker clears `playing` before bumping the
         // request, so seeing a new request guarantees seeing the paused state that goes with it.
+        self.atomics.render_count.fetch_add(1, Ordering::Relaxed);
         let idle_request = self.atomics.idle_request.load(Ordering::Acquire);
         let target_epoch = self.atomics.active_epoch.load(Ordering::Acquire);
         let is_playing = self.atomics.playing.load(Ordering::Acquire);
@@ -556,15 +565,17 @@ impl CpalSink {
             channels: stream_config.channels as usize,
         };
 
+        let error_atomics = Arc::clone(&atomics);
         let consumer = AudioOutputConsumer::new(cons, atomics, spec.sample_rate, spec.channels);
+        let (device, cfg) = (&device, &stream_config);
 
         let stream = match sample_format {
-            SampleFormat::F32 => build_typed_stream::<f32>(&device, &stream_config, consumer)?,
-            SampleFormat::I16 => build_typed_stream::<i16>(&device, &stream_config, consumer)?,
-            SampleFormat::U16 => build_typed_stream::<u16>(&device, &stream_config, consumer)?,
-            SampleFormat::I32 => build_typed_stream::<i32>(&device, &stream_config, consumer)?,
-            SampleFormat::U32 => build_typed_stream::<u32>(&device, &stream_config, consumer)?,
-            SampleFormat::F64 => build_typed_stream::<f64>(&device, &stream_config, consumer)?,
+            SampleFormat::F32 => build_typed_stream::<f32>(device, cfg, consumer, error_atomics)?,
+            SampleFormat::I16 => build_typed_stream::<i16>(device, cfg, consumer, error_atomics)?,
+            SampleFormat::U16 => build_typed_stream::<u16>(device, cfg, consumer, error_atomics)?,
+            SampleFormat::I32 => build_typed_stream::<i32>(device, cfg, consumer, error_atomics)?,
+            SampleFormat::U32 => build_typed_stream::<u32>(device, cfg, consumer, error_atomics)?,
+            SampleFormat::F64 => build_typed_stream::<f64>(device, cfg, consumer, error_atomics)?,
             other => {
                 return Err(AudioError::OutputDevice(format!(
                     "unsupported output sample format: {other:?}"
@@ -580,14 +591,18 @@ fn build_typed_stream<T>(
     device: &cpal::Device,
     config: &StreamConfig,
     mut consumer: AudioOutputConsumer,
+    atomics: Arc<SharedOutputAtomics>,
 ) -> Result<Stream, AudioError>
 where
     T: SizedSample + FromSample<f32>,
 {
     // Stack-allocated fixed scratch block (no heap allocations in real-time audio callback).
     const SCRATCH_LEN: usize = 2048;
-    let err_fn = |err| {
+    let err_fn = move |err: cpal::Error| {
         eprintln!("cpal audio stream error: {err}");
+        if stream_must_be_rebuilt(err.kind()) {
+            atomics.output_invalidated.store(true, Ordering::Release);
+        }
     };
 
     device
@@ -618,6 +633,17 @@ where
             None,
         )
         .map_err(|err| AudioError::OutputDevice(err.to_string()))
+}
+
+/// Stream errors after which the stream may be dead and has to be built again. On iOS these
+/// follow media-services resets, lost routes, and route or category changes.
+fn stream_must_be_rebuilt(kind: cpal::ErrorKind) -> bool {
+    matches!(
+        kind,
+        cpal::ErrorKind::StreamInvalidated
+            | cpal::ErrorKind::DeviceNotAvailable
+            | cpal::ErrorKind::HostUnavailable
+    )
 }
 
 impl AudioSink for CpalSink {

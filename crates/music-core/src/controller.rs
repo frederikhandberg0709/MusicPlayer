@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use uuid::Uuid;
@@ -37,6 +37,10 @@ pub const SEARCH_MAX_SONGS_PAYLOAD: usize = 250;
 pub const QUEUE_UPCOMING_PREVIEW_LIMIT: usize = 30;
 const EQ_CURVE_POINTS: usize = 64;
 const EQ_CURVE_SAMPLE_RATE: f64 = 48_000.0;
+/// How long the output may go without rendering while playing before it is rebuilt.
+const OUTPUT_STALL_TIMEOUT: Duration = Duration::from_millis(1500);
+/// Rebuilds of a stalled output tried in a row before playback is paused with an error.
+const MAX_STALL_RECOVERIES: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -260,6 +264,23 @@ struct PendingLoad {
     artwork_url: String,
     /// Library thumbnail whose high-res version still has to be extracted from the file.
     large_artwork_source: Option<PathBuf>,
+    /// Set when the same track is reopened on a rebuilt audio output: where to continue.
+    restore: Option<RestorePoint>,
+}
+
+#[derive(Clone, Copy)]
+struct RestorePoint {
+    position_secs: f64,
+    resume: bool,
+}
+
+type OutputOpener = Box<dyn Fn() -> Result<AudioEngine, AudioError> + Send>;
+
+/// Watches the output callback while playing, to notice a device that stopped pulling audio.
+struct OutputWatch {
+    render_count: u64,
+    since: Instant,
+    recoveries: u32,
 }
 
 /// Toolkit-independent application controller coordinating audio playback, library indexing,
@@ -287,6 +308,10 @@ pub struct AppController {
     queue: PlaybackQueue,
     search_index: Mutex<SearchIndex>,
     engine: Option<AudioEngine>,
+    /// Opens a new engine on the system output (`AudioEngine::new`), used to retry a failed
+    /// open and to rebuild a dead output. `None` for injected engines such as headless sinks.
+    open_output: Option<OutputOpener>,
+    output_watch: OutputWatch,
     library: Option<LibraryService>,
     last_library_revision: u64,
     last_playlists_revision: u64,
@@ -314,7 +339,8 @@ impl AppController {
                 None
             }
         };
-        Self::build(storage_paths, engine, engine_err, media_backend)
+        let opener: OutputOpener = Box::new(AudioEngine::new);
+        Self::build(storage_paths, engine, engine_err, Some(opener), media_backend)
     }
 
     /// Creates a controller with a custom audio engine (such as a headless sink for tests)
@@ -324,7 +350,7 @@ impl AppController {
         engine: Option<AudioEngine>,
         media_backend: Box<dyn MediaControlsBackend>,
     ) -> Self {
-        Self::build(storage_paths, engine, None, media_backend)
+        Self::build(storage_paths, engine, None, None, media_backend)
     }
 
     /// Creates a controller using default system storage paths and a no-op OS media backend.
@@ -348,6 +374,7 @@ impl AppController {
         storage_paths: Option<StoragePaths>,
         engine: Option<AudioEngine>,
         engine_err: Option<String>,
+        open_output: Option<OutputOpener>,
         media_backend: Box<dyn MediaControlsBackend>,
     ) -> Self {
         let mut errors = Vec::new();
@@ -517,6 +544,12 @@ impl AppController {
             queue,
             search_index: Mutex::new(initial_index),
             engine,
+            open_output,
+            output_watch: OutputWatch {
+                render_count: 0,
+                since: Instant::now(),
+                recoveries: 0,
+            },
             library,
             last_library_revision: rev,
             last_playlists_revision: pl_rev,
@@ -670,6 +703,24 @@ impl AppController {
 
     pub fn play(&mut self) {
         self.eof_handled = false;
+        if let Some(restore) = self.pending_restore_mut() {
+            restore.resume = true;
+            self.sync_state();
+            return;
+        }
+        match self.prepare_output(true) {
+            Ok(false) => {}
+            // The track is being reopened on the new output and resumes once it is ready.
+            Ok(true) => {
+                self.sync_state();
+                return;
+            }
+            Err(msg) => {
+                self.state.error_message = msg;
+                self.sync_state();
+                return;
+            }
+        }
         let result = match self.engine.as_ref() {
             Some(engine) => engine.play_nonblocking().map_err(|e| e.to_string()),
             None => Err("Audio output engine is not initialized.".to_string()),
@@ -684,6 +735,9 @@ impl AppController {
     // Transport calls don't wait for the audio device to start or stop (tens of milliseconds
     // in CoreAudio); the engine reports the new state at once and any error via `sync_state`.
     pub fn pause(&mut self) {
+        if let Some(restore) = self.pending_restore_mut() {
+            restore.resume = false;
+        }
         if let Some(engine) = self.engine.as_ref() {
             if let Err(err) = engine.pause_nonblocking() {
                 self.state.error_message = err.to_string();
@@ -704,6 +758,19 @@ impl AppController {
 
     pub fn toggle_playback(&mut self) {
         if !self.state.has_track {
+            return;
+        }
+        if let Some(restore) = self.pending_restore_mut() {
+            restore.resume = !restore.resume;
+            self.sync_state();
+            return;
+        }
+        let is_playing = self
+            .engine
+            .as_ref()
+            .is_some_and(|engine| engine.state() == PlaybackState::Playing);
+        if !is_playing {
+            self.play();
             return;
         }
         self.eof_handled = false;
@@ -873,7 +940,9 @@ impl AppController {
     pub fn sync_state(&mut self) -> SyncOutcome {
         let mut should_auto_advance = false;
 
-        if let Some(snapshot) = self.engine.as_ref().map(|e| e.snapshot()) {
+        self.watch_output();
+
+        if let Some(mut snapshot) = self.engine.as_ref().map(|e| e.snapshot()) {
             let load_finished = self
                 .pending_load
                 .as_ref()
@@ -881,13 +950,23 @@ impl AppController {
             if load_finished {
                 if let Some(load) = self.pending_load.take() {
                     self.finish_track_load(load, &snapshot);
+                    // Finishing a restore seeks and may resume, which changes the transport.
+                    if let Some(fresh) = self.engine.as_ref().map(|e| e.snapshot()) {
+                        snapshot = fresh;
+                    }
                 }
             }
             let loading = self.pending_load.is_some();
             self.state.track_loading = loading;
 
-            self.state.playing = snapshot.state == PlaybackState::Playing;
-            self.state.playback_state = snapshot.state;
+            // A track reopened on a rebuilt output loads paused; show what it will do.
+            let state = match self.pending_load.as_ref().and_then(|load| load.restore) {
+                Some(restore) if restore.resume => PlaybackState::Playing,
+                Some(_) => PlaybackState::Paused,
+                None => snapshot.state,
+            };
+            self.state.playing = state == PlaybackState::Playing;
+            self.state.playback_state = state;
 
             // While loading, keep the provisional position and library duration on screen.
             if !loading {
@@ -2204,12 +2283,15 @@ impl AppController {
             return false;
         }
 
-        let request = match self.engine.as_ref() {
-            Some(engine) => engine
-                .load_file_async(path, true)
-                .map_err(|err| err.to_string()),
-            None => Err("Audio output engine is not initialized.".to_string()),
-        };
+        // A new track replaces whatever was playing, so a rebuilt output has nothing to restore.
+        let request = self.prepare_output_for_new_track().and_then(|()| {
+            match self.engine.as_ref() {
+                Some(engine) => engine
+                    .load_file_async(path, true)
+                    .map_err(|err| err.to_string()),
+                None => Err("Audio output engine is not initialized.".to_string()),
+            }
+        });
         let request_id = match request {
             Ok(id) => id,
             Err(msg) => {
@@ -2282,11 +2364,200 @@ impl AppController {
             from_library: entry.is_some(),
             artwork_url,
             large_artwork_source,
+            restore: None,
         });
 
         self.sync_state();
         self.sync_os_media_controls(true);
         true
+    }
+
+    // -------------------------------------------------------------------------
+    // Audio output lifecycle
+    // -------------------------------------------------------------------------
+
+    /// Makes sure a usable audio output exists before playback starts, opening or rebuilding
+    /// it when needed. Opening fails while the OS has no usable route (for example when iOS
+    /// launches the app in the background as a car's Bluetooth connects), and a stream can be
+    /// torn down later by a route change or media-services reset, so this is retried on every
+    /// play request instead of only at startup.
+    ///
+    /// With `resume`, the current track is reopened on a rebuilt output at its position and
+    /// resumes once ready. Returns `true` when that happened.
+    fn prepare_output(&mut self, resume: bool) -> Result<bool, String> {
+        if !self.output_needs_rebuild() {
+            return Ok(false);
+        }
+        self.rebuild_output(Some(resume))
+    }
+
+    /// Like [`Self::prepare_output`] for when a different track is about to be loaded.
+    fn prepare_output_for_new_track(&mut self) -> Result<(), String> {
+        if self.output_needs_rebuild() {
+            self.rebuild_output(None)?;
+        }
+        Ok(())
+    }
+
+    fn output_needs_rebuild(&self) -> bool {
+        if self.open_output.is_none() {
+            return false;
+        }
+        match self.engine.as_ref() {
+            None => true,
+            Some(engine) => engine.output_invalidated(),
+        }
+    }
+
+    /// Replaces the audio engine with one opened on the current system output, carrying over
+    /// volume, speed and EQ. With `restore`, the current track is reopened on it at the same
+    /// position (resuming if `Some(true)`); returns `true` when a track is being restored.
+    fn rebuild_output(&mut self, restore: Option<bool>) -> Result<bool, String> {
+        // Drop the old engine first: the OS may not hand out a second output unit while the
+        // dead one still holds the device.
+        self.engine = None;
+        let Some(open) = self.open_output.as_ref() else {
+            return Err("Audio output engine is not initialized.".to_string());
+        };
+        let engine = open().map_err(|err| format!("Audio output unavailable: {err}"))?;
+        engine.set_volume(self.state.volume as f32);
+        engine.set_playback_speed(self.state.playback_speed);
+        engine.set_eq_profile(&self.current_eq_profile());
+        engine.set_eq_bypass(self.state.eq_bypassed);
+        self.engine = Some(engine);
+        self.output_watch.since = Instant::now();
+        self.output_watch.render_count = 0;
+
+        let Some(resume) = restore else {
+            return Ok(false);
+        };
+        let pending = self.pending_load.take();
+        let (path, restore_point) = match pending.as_ref() {
+            // A track that was still being opened is simply opened again.
+            Some(load) => (load.path.clone(), load.restore),
+            None if self.state.has_track && !self.state.current_file_path.is_empty() => (
+                PathBuf::from(&self.state.current_file_path),
+                Some(RestorePoint {
+                    position_secs: self.state.position_secs,
+                    resume,
+                }),
+            ),
+            None => return Ok(false),
+        };
+        // A track opened fresh autoplays; a restored one is seeked first, then resumed.
+        let autoplay = restore_point.is_none();
+        let request_id = match self.engine.as_ref() {
+            Some(engine) => engine
+                .load_file_async(&path, autoplay)
+                .map_err(|err| err.to_string())?,
+            None => return Ok(false),
+        };
+        self.pending_load = Some(match pending {
+            Some(load) => PendingLoad { request_id, ..load },
+            None => PendingLoad {
+                request_id,
+                path,
+                // Keeps the title/artist on screen; only the technical details are refreshed.
+                from_library: true,
+                artwork_url: self.state.current_artwork_url.clone(),
+                large_artwork_source: None,
+                restore: restore_point,
+            },
+        });
+        self.state.track_loading = true;
+        Ok(true)
+    }
+
+    /// Continues a track reopened by [`Self::rebuild_output`] where it left off.
+    fn continue_restored_track(&mut self, restore: RestorePoint) {
+        let Some(engine) = self.engine.as_ref() else {
+            return;
+        };
+        if restore.position_secs > 0.0 {
+            if let Ok(resolved) = engine.seek(restore.position_secs) {
+                self.state.position_secs = resolved;
+            }
+        }
+        if restore.resume {
+            if let Err(err) = engine.play_nonblocking() {
+                self.state.error_message = err.to_string();
+            }
+        }
+        self.sync_os_media_controls(true);
+    }
+
+    fn pending_restore_mut(&mut self) -> Option<&mut RestorePoint> {
+        self.pending_load.as_mut()?.restore.as_mut()
+    }
+
+    /// The active EQ profile including unsaved slider edits.
+    fn current_eq_profile(&self) -> EqProfile {
+        let mut profile = self
+            .eq_bank
+            .get(&self.state.active_eq_preset)
+            .unwrap_or_else(|| {
+                EqProfile::from_ten_band_gains(
+                    &self.state.active_eq_preset,
+                    self.current_eq_preamp,
+                    self.current_eq_gains,
+                    self.state.eq_active_built_in,
+                )
+            });
+        profile.preamp_db = self.current_eq_preamp;
+        for (band, gain) in profile.bands.iter_mut().zip(self.current_eq_gains) {
+            band.gain_db = gain;
+        }
+        profile
+    }
+
+    /// Rebuilds the output when it stops rendering while a track is playing: the OS can
+    /// stop the audio unit underneath the engine (an interruption that never resumes it, a
+    /// route change), leaving the transport "playing" in silence.
+    fn watch_output(&mut self) {
+        if self.open_output.is_none() {
+            return;
+        }
+        let Some(engine) = self.engine.as_ref() else {
+            return;
+        };
+        let now = Instant::now();
+        let count = engine.render_count();
+        let snapshot_state = engine.state();
+        let audible = snapshot_state == PlaybackState::Playing
+            && self.pending_load.is_none()
+            && !engine.is_loading()
+            && !self.eof_handled;
+
+        if count != self.output_watch.render_count {
+            if audible {
+                self.output_watch.recoveries = 0;
+            }
+            self.output_watch.render_count = count;
+            self.output_watch.since = now;
+            return;
+        }
+        if !audible {
+            self.output_watch.since = now;
+            return;
+        }
+        if now.duration_since(self.output_watch.since) < OUTPUT_STALL_TIMEOUT {
+            return;
+        }
+
+        if self.output_watch.recoveries >= MAX_STALL_RECOVERIES {
+            self.output_watch.recoveries = 0;
+            self.output_watch.since = now;
+            if let Some(engine) = self.engine.as_ref() {
+                let _ = engine.pause_nonblocking();
+            }
+            self.state.error_message =
+                "Audio output stopped responding. Press play to try again.".to_string();
+            return;
+        }
+        self.output_watch.recoveries += 1;
+        if let Err(msg) = self.rebuild_output(Some(true)) {
+            self.state.error_message = msg;
+        }
     }
 
     /// Applies the result of an asynchronous track load reported by the engine snapshot.
@@ -2295,6 +2566,16 @@ impl AppController {
             self.state.error_message = err.clone();
             self.state.waveform_loading = false;
             self.state.waveform_revision = self.state.waveform_revision.wrapping_add(1);
+            return;
+        }
+
+        if let Some(restore) = load.restore {
+            // Same track reopened on a rebuilt output: its metadata, artwork and waveform
+            // are already on screen, so only continue where it left off.
+            if let Some(info) = snapshot.track_info.as_ref() {
+                self.apply_audio_info(info);
+            }
+            self.continue_restored_track(restore);
             return;
         }
 
@@ -2603,6 +2884,115 @@ mod tests {
 
         assert!(ctrl.delete_playlist(pl_id));
         assert!(ctrl.playlists().is_empty());
+    }
+
+    type SinkHandles = Arc<Mutex<Vec<crate::audio::HeadlessSinkHandle>>>;
+
+    /// A controller whose output fails to open at startup (as on an iOS background launch)
+    /// and whose later opens produce headless engines, collected in the returned handles.
+    fn make_recoverable_controller(dir: &Path) -> (AppController, SinkHandles) {
+        let handles: SinkHandles = Arc::new(Mutex::new(Vec::new()));
+        let sink_handles = Arc::clone(&handles);
+        let opener: OutputOpener = Box::new(move || {
+            let (engine, handle) = AudioEngine::with_headless_sink(OutputSpec {
+                sample_rate: 48_000,
+                channels: 2,
+            });
+            sink_handles.lock().unwrap().push(handle);
+            Ok(engine)
+        });
+        let ctrl = AppController::build(
+            Some(StoragePaths::in_dir(dir)),
+            None,
+            Some("Audio output unavailable: no route".to_string()),
+            Some(opener),
+            Box::new(NoopMediaControlsBackend),
+        );
+        (ctrl, handles)
+    }
+
+    fn fixture(name: &str) -> String {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn wait_until_loaded(ctrl: &mut AppController) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            ctrl.sync_state();
+            if !ctrl.state().track_loading {
+                return;
+            }
+            assert!(Instant::now() < deadline, "track never finished loading");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn latest_sink(handles: &SinkHandles) -> crate::audio::HeadlessSinkHandle {
+        handles.lock().unwrap().last().cloned().expect("an output was opened")
+    }
+
+    #[test]
+    fn opens_output_on_demand_when_it_failed_at_startup() {
+        let tmp = TempDir::new().unwrap();
+        let (mut ctrl, handles) = make_recoverable_controller(tmp.path());
+        assert!(handles.lock().unwrap().is_empty());
+
+        assert!(ctrl.open_file(&fixture("tone.wav")));
+        wait_until_loaded(&mut ctrl);
+
+        assert_eq!(handles.lock().unwrap().len(), 1);
+        assert!(ctrl.state().playing);
+        assert!(ctrl.state().error_message.is_empty(), "{}", ctrl.state().error_message);
+    }
+
+    #[test]
+    fn rebuilds_invalidated_output_and_resumes_at_same_position() {
+        let tmp = TempDir::new().unwrap();
+        let (mut ctrl, handles) = make_recoverable_controller(tmp.path());
+        ctrl.apply_volume(0.4);
+        assert!(ctrl.open_file(&fixture("tone.wav")));
+        wait_until_loaded(&mut ctrl);
+        ctrl.seek_to(0.8);
+        ctrl.pause();
+        latest_sink(&handles).pull_frames(4_096);
+        ctrl.sync_state();
+        assert!(!ctrl.state().playing);
+
+        // The OS reports the stream dead (e.g. media services reset after a route change).
+        ctrl.engine.as_ref().unwrap().mark_output_invalidated();
+        ctrl.play();
+        assert_eq!(handles.lock().unwrap().len(), 2, "output rebuilt on play");
+        assert!(ctrl.state().playing, "shows the intended state while reopening");
+        wait_until_loaded(&mut ctrl);
+
+        let state = ctrl.state();
+        assert!(state.playing);
+        assert!((state.position_secs - 0.8).abs() < 0.05, "{}", state.position_secs);
+        assert_eq!(state.current_title, "tone");
+        let engine = ctrl.engine.as_ref().unwrap();
+        assert!(!engine.output_invalidated());
+        assert!((engine.volume() - 0.4).abs() < 1e-4, "volume carried over");
+    }
+
+    #[test]
+    fn rebuilds_output_that_stops_rendering_while_playing() {
+        let tmp = TempDir::new().unwrap();
+        let (mut ctrl, handles) = make_recoverable_controller(tmp.path());
+        assert!(ctrl.open_file(&fixture("tone.wav")));
+        wait_until_loaded(&mut ctrl);
+        latest_sink(&handles).pull_frames(1_024);
+        ctrl.sync_state();
+
+        // Nothing pulls audio any more, as when iOS stops the audio unit underneath us.
+        std::thread::sleep(OUTPUT_STALL_TIMEOUT + Duration::from_millis(100));
+        ctrl.sync_state();
+        assert_eq!(handles.lock().unwrap().len(), 2, "stalled output rebuilt");
+        wait_until_loaded(&mut ctrl);
+        assert!(ctrl.state().playing);
     }
 
     #[test]
